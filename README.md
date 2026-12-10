@@ -24,25 +24,26 @@ A native port of **Monster Hunter Portable 3rd HD Ver.** made by static recompil
 
 ## Legal disclaimer
 
-**Yakumo** is an independent, open-source project and is not affiliated with, authorized by, sponsored by, or endorsed by CAPCOM, Sony, or any of their affiliates.
-
-Monster Hunter, Monster Hunter Portable 3rd HD Ver., CAPCOM, PlayStation, PSP, and all related trademarks, game assets, artwork, audio, characters, and other intellectual property belong to their respective owners.
-
-**Yakumo** does not include any game assets or original game files: no disc image, no copy of the game's executable or data, and no textures, models, audio or video from the game. You must provide the files from your own legally obtained copy of Monster Hunter Portable 3rd HD Ver. to install or build **Yakumo**; the installer checks that copy and accepts only the original release.
-
-To use **Yakumo**, users must provide the required files from their own legally obtained copy of Monster Hunter Portable 3rd HD Ver. for PlayStation 3.
-
-Users are solely responsible for obtaining, dumping, extracting, and using their game copy in accordance with the laws applicable in their jurisdiction.
-
-**Yakumo** does not support, provide, link to, or encourage the use of unauthorized or pirated copies of the game.
-
-Any references to the original game or its trademarks are made solely for identification, compatibility, and interoperability purposes.
-
-Screenshots and other depictions of the original game may be used solely to document or demonstrate **Yakumo's** functionality. All depicted third-party game content remains the property of its respective rights holders.
-
-The license covering **Yakumo** applies only to the project's own original code and materials and does not grant any rights to third-party intellectual property.
-
-**Yakumo** provides the software, not the game. You must provide your own legally obtained copy.
+> [!WARNING]
+> **Yakumo** is an independent, open-source project and is not affiliated with, authorized by, sponsored by, or endorsed by CAPCOM, Sony, or any of their affiliates.
+>
+> Monster Hunter, Monster Hunter Portable 3rd HD Ver., CAPCOM, PlayStation, PSP, and all related trademarks, game assets, artwork, audio, characters, and other intellectual property belong to their respective owners.
+>
+> **Yakumo** does not include any game assets or original game files: no disc image, no copy of the game's executable or data, and no textures, models, audio or video from the game. You must provide the files from your own legally obtained copy of Monster Hunter Portable 3rd HD Ver. to install or build **Yakumo**; the installer checks that copy and accepts only the original release.
+>
+> To use **Yakumo**, users must provide the required files from their own legally obtained copy of Monster Hunter Portable 3rd HD Ver. for PlayStation 3.
+>
+> Users are solely responsible for obtaining, dumping, extracting, and using their game copy in accordance with the laws applicable in their jurisdiction.
+>
+> **Yakumo** does not support, provide, link to, or encourage the use of unauthorized or pirated copies of the game.
+>
+> Any references to the original game or its trademarks are made solely for identification, compatibility, and interoperability purposes.
+>
+> Screenshots and other depictions of the original game may be used solely to document or demonstrate **Yakumo's** functionality. All depicted third-party game content remains the property of its respective rights holders.
+>
+> The license covering **Yakumo** applies only to the project's own original code and materials and does not grant any rights to third-party intellectual property.
+>
+> **Yakumo** provides the software, not the game. You must provide your own legally obtained copy.
 
 ## Status: playable
 
