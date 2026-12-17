@@ -344,6 +344,13 @@ void continuous_motion() {
 
 using namespace mhp3rd::gpu::pacing;
 
+void presentation_images() {
+    check(image_count(1, 0, false) == 2, "plain FIFO keeps two images");
+    check(image_count(1, 0, true) == 3, "interpolated FIFO requests room for a third image");
+    check(image_count(2, 2, true) == 2, "a two-image surface still supports interpolation");
+    check(image_count(4, 6, false) == 4 && image_count(4, 0, true) == 4, "respect higher surface minimums");
+}
+
 void rates() {
     check(presents_per_frame(45.0) == 1.5 && presents_per_frame(60.0) == 2.0 && presents_per_frame(90.0) == 3.0 &&
             presents_per_frame(120.0) == 4.0,
@@ -760,11 +767,33 @@ int main() {
         {0.0, -1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()})
         check(pacing::requested_rate(FrameRate::Display, unknown) == 60.0, "unknown display refresh uses 60");
     check(pacing::requested_rate(static_cast<FrameRate>(99), 120.0) == 30.0, "invalid rate uses game frames");
+    {
+        mhp3rd::gpu::DrawCall decal{};
+        decal.projection = perspective();
+        decal.target.color_address = kShown;
+        decal.vertex_address = 0x08040000u;
+        decal.world = decal.view = transform(0, 0, 0, 0);
+        decal.texture.address = 0x08060000u;
+        decal.primitive_count = 126;
+        auto a = std::vector{summarize(decal, true), summarize(decal)};
+        decal.vertex_address += 0x1000;
+        decal.index_address += 0x800;
+        decal.primitive_count = 294;
+        decal.world[12] = 4;
+        auto b = std::vector{summarize(decal, true), summarize(decal)};
+        mark_eligible(a, kShown);
+        mark_eligible(b, kShown);
+        Matcher matcher;
+        const auto &match = matcher.match(a, b, {});
+        check(match.newer_of[0] == 0 && match.newer_of[1] < 0,
+            "projected silhouettes match across contour changes while guest geometry still checks its count");
+    }
     blending();
     rigid();
     guards();
     matching();
     continuous_motion();
+    presentation_images();
     rates();
     present_clock();
     governor();

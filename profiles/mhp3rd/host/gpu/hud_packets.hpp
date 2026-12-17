@@ -9,7 +9,7 @@ namespace mhp3rd::gpu::hud {
 
 // Semantic origin inside the checked NPJB-40001 quest HUD function, paired
 // with rendered packets in a quest trace.
-[[nodiscard]] Part quest_part(std::uint32_t return_address);
+[[nodiscard]] Part quest_part(std::uint32_t return_address, std::uint32_t child_ra = 0u);
 
 class PacketTags {
 public:

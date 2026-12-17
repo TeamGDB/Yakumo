@@ -338,6 +338,7 @@ public:
     [[nodiscard]] CameraReading camera() const noexcept;
 
 private:
+    void submit_prepared(const DrawCall &call, const GuestMemory &memory);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

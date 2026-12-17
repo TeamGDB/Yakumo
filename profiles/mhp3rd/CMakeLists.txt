@@ -111,10 +111,12 @@ if(MHP3RD_RENDERER)
             "kGeFragmentShader=${MHP3RD_PROFILE_DIR}/host/gpu/shaders/ge.frag"
             "kGeFragmentShaderPlain=GE_NO_SPECIALIZATION@${MHP3RD_PROFILE_DIR}/host/gpu/shaders/ge.frag"
             "kGeFragmentShaderPlainAlphaFree=GE_NO_SPECIALIZATION,GE_NO_ALPHA_TEST@${MHP3RD_PROFILE_DIR}/host/gpu/shaders/ge.frag")
+        # Both the scene filter and Android pre-rotation draw one fullscreen triangle.
+        list(APPEND MHP3RD_SHADERS
+            "kRotateVertexShader=${MHP3RD_PROFILE_DIR}/host/gpu/shaders/rotate.vert"
+            "kSceneFragmentShader=${MHP3RD_PROFILE_DIR}/host/gpu/shaders/scene.frag")
         if(ANDROID)
-            # Pre-rotation of the finished frame for a display turned sideways.
             list(APPEND MHP3RD_SHADERS
-                "kRotateVertexShader=${MHP3RD_PROFILE_DIR}/host/gpu/shaders/rotate.vert"
                 "kRotateFragmentShader=${MHP3RD_PROFILE_DIR}/host/gpu/shaders/rotate.frag")
         endif()
         set(MHP3RD_SHADER_SOURCES ${MHP3RD_SHADERS})
@@ -132,6 +134,7 @@ if(MHP3RD_RENDERER)
         # Dear ImGui (third_party/imgui, unmodified) draws the port's own
         # interface over the game.
         set(MHP3RD_RENDERER_SOURCES
+            host/gpu/actor_shadows.cpp
             host/gpu/descriptor_pools.cpp
             host/gpu/device_report.cpp
             host/gpu/frame_interpolation.cpp
@@ -865,7 +868,7 @@ if(Vulkan_FOUND)
     endif()
 endif()
 
-add_executable(mhp3rd_ge_state_tests tests/ge_state_tests.cpp host/gpu/ge_state.cpp)
+add_executable(mhp3rd_ge_state_tests tests/ge_state_tests.cpp host/gpu/ge_state.cpp host/gpu/actor_shadows.cpp)
 target_include_directories(mhp3rd_ge_state_tests PRIVATE "${MHP3RD_PROFILE_DIR}/host")
 target_link_libraries(mhp3rd_ge_state_tests PRIVATE psprecomp_core)
 set_target_properties(mhp3rd_ge_state_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
@@ -1293,6 +1296,9 @@ if(MHP3RD_RENDERER_TESTS)
         add_custom_target(mhp3rd_ui_backend_lifecycle_tests DEPENDS mhp3rd_renderer_ui_tests)
         add_test(NAME mhp3rd_ui_backend_lifecycle_tests COMMAND mhp3rd_renderer_ui_tests --ui-lifecycle)
         set_tests_properties(mhp3rd_ui_backend_lifecycle_tests PROPERTIES TIMEOUT 45)
+        add_custom_target(mhp3rd_actor_shadow_pixel_tests DEPENDS mhp3rd_renderer_ui_tests)
+        add_test(NAME mhp3rd_actor_shadow_pixel_tests COMMAND mhp3rd_renderer_ui_tests --actor-shadows)
+        set_tests_properties(mhp3rd_actor_shadow_pixel_tests PROPERTIES TIMEOUT 45)
         add_custom_target(mhp3rd_renderer_texture_cache_tests DEPENDS mhp3rd_renderer_ui_tests)
         add_test(NAME mhp3rd_renderer_texture_cache_tests COMMAND mhp3rd_renderer_ui_tests --texture-cache)
         set_tests_properties(mhp3rd_renderer_texture_cache_tests PROPERTIES TIMEOUT 45

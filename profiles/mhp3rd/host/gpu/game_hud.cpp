@@ -253,6 +253,7 @@ Part from_hud(
     State &s, const psprecomp::GuestMemory &memory, const psprecomp::AllegrexContext &ctx, std::string *line) {
     std::uint32_t ra = ctx.gpr[31];
     std::uint32_t sp = ctx.gpr[29];
+    std::uint32_t child_ra = 0u;
     Part part = Part::None;
     for (int depth = 0; depth < 12; ++depth) {
         const Frame *frame = frame_of(s, memory, ra);
@@ -263,10 +264,11 @@ Part from_hud(
             *line += text;
         }
         if (frame->start == kHubHud || (frame->start == kQuestHud && quest_hud_here(s, memory))) {
-            part = frame->start == kQuestHud ? quest_part(ra) : Part::Other;
+            part = frame->start == kQuestHud ? quest_part(ra, child_ra) : Part::Other;
             if (line == nullptr) break;
         }
         if (frame->ra_offset == ~0u || !memory.contains(sp + frame->ra_offset, 4u)) break;
+        child_ra = ra;
         ra = memory.load32(sp + frame->ra_offset);
         sp += frame->size;
     }

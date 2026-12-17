@@ -1,5 +1,6 @@
 #include "vulkan_renderer.hpp"
 
+#include "actor_shadows.hpp"
 #include "alpha_test.hpp"
 #include "frame_interpolation.hpp"
 #include "frame_pacing.hpp"
@@ -130,8 +131,9 @@ constexpr std::uint32_t kGpuTimerSegments = 16u;
 
 struct PushConstants {
     std::array<float, 16> transform{};
-    std::array<float, 4> viewport{};       // x,y: target size; z: through flag; w: 1 fog + 2 lighting
-    std::array<float, 4> texture_params{}; // x: enabled, y: function, z: alpha ref, w: alpha func
+    std::array<float, 4> viewport{}; // x,y: target size; z: through flag; w: 1 fog + 2 lighting
+    std::array<float, 4>
+        texture_params{}; // Negative x: shadow mask. Otherwise mode, function, alpha reference and test.
     std::array<float, 4> uv_transform{1.0f, 1.0f, 0.0f, 0.0f};
     std::array<float, 4> view_z{}; // row of view * world that gives view-space z, for fog
 };
@@ -1458,6 +1460,7 @@ struct VulkanRenderer::Impl {
     struct Target {
         VkImage color{};
         VkDeviceMemory color_memory{};
+        bool scene_started{}, scene_finished{};
         VkImageView color_view{};
         VkImage depth{};
         VkDeviceMemory depth_memory{};
@@ -1918,7 +1921,8 @@ struct VulkanRenderer::Impl {
         VkDeviceSize vertex_base{}; // bytes into the vertex buffer
         VkBuffer index_buffer{};    // null for a draw without indices
         VkDeviceSize index_base{};
-        std::uint32_t count{};        // indices, or vertices without them
+        std::uint32_t count{}; // indices, or vertices without them
+        std::uint32_t shadow{kNone};
         std::uint32_t vertex_count{}; // vertices from vertex_base
         std::uint32_t first_draw{};   // into FrameRecord::summaries
         std::uint32_t draws{};
@@ -1927,10 +1931,19 @@ struct VulkanRenderer::Impl {
         bool raw{};                     // drawn from the guest's vertex bytes at vertex_base (first instance)
         std::uint32_t raw_block{kNone}; // FrameRecord::raws: its format and bones
     };
+    struct SceneOptions {
+        std::int32_t rotation{}, fxaa{}, adjust{};
+        float brightness{}, contrast{}, saturation{}, warmth{};
+        float red{1.f}, green{1.f}, blue{1.f}, red_shift{}, blue_shift{};
+        bool enabled() const { return fxaa || adjust; }
+    };
     struct FrameRecord {
         std::vector<interpolation::DrawSummary> summaries;
         std::vector<std::uint32_t> group_of; // for each summary, its group
+        SceneOptions scene_options{};
+        std::vector<std::pair<std::uint32_t, std::size_t>> scene_ends;
         std::vector<ReplayGroup> groups;
+        std::vector<ActorShadows::Silhouette> shadows;
         std::vector<GpuVertex> skinned; // skinned draws' vertices
         std::vector<ObjectBlock> objects;
         std::uint32_t object_offset{kNone}; // where objects.back() lies
@@ -1944,7 +1957,9 @@ struct VulkanRenderer::Impl {
         void clear() {
             summaries.clear();
             group_of.clear();
+            scene_ends.clear();
             groups.clear();
+            shadows.clear();
             skinned.clear();
             objects.clear();
             raws.clear();
@@ -1958,6 +1973,7 @@ struct VulkanRenderer::Impl {
         std::chrono::steady_clock::time_point window_start{std::chrono::steady_clock::now()};
         std::uint32_t frames{};
         std::uint64_t eligible{};
+        std::uint32_t shadow_draws{}, shadow_pairs{}, shadow_blends{};
         std::uint64_t matched{};
         std::uint32_t continued{};
         float max_camera_angle{};
@@ -2105,6 +2121,27 @@ struct VulkanRenderer::Impl {
     TextureKeyInput last_texture_input{};
     ListTexture *last_texture{};
 
+    // A single temporary scene image is reused in submission order. It never
+    // aliases a framebuffer copy that the game or an interpolated draw samples.
+    struct SceneFilter {
+        Target output;
+        bool output_failed{};
+        VkPipeline pipeline{};
+        VkImage image{};
+        VkDeviceMemory memory{};
+        VkImageView view{};
+        VkDescriptorSet set{};
+        bool failed{};
+    } filter;
+    SceneOptions scene_options;
+    bool prepare_scene_filter(std::string &error);
+    void destroy_scene_filter();
+    void filter_scene(VkCommandBuffer commands, Target &target, const SceneOptions &options, bool pass_open,
+        VkImage source = VK_NULL_HANDLE);
+    VkImage apply_color_preset(VkCommandBuffer commands, VkImage source);
+    void finish_scene(Target &target, std::uint32_t address);
+    ActorShadows shadows;
+    std::vector<Vertex> blended_shadow;
     std::vector<GpuVertex> scratch;
     // Kept from one use to the next instead of allocated each time, unless
     // MHP3RD_NO_BUFFER_REUSE: decoded texture pixels, a framebuffer read back
@@ -2375,6 +2412,10 @@ struct VulkanRenderer::Impl {
 
     [[nodiscard]] VkSampler texture_sampler() const { return sharp_textures ? sharp_sampler : sampler; }
     [[nodiscard]] VkSampler framebuffer_sampler() const { return sharp_textures ? clamp_sharp_sampler : clamp_sampler; }
+    [[nodiscard]] bool spare_fifo_image(settings::FrameRate rate) const {
+        return present_mode == VK_PRESENT_MODE_FIFO_KHR && rate != settings::FrameRate::Fps30 && !gpu_compat &&
+            !std::getenv("MHP3RD_DOUBLE_BUFFER");
+    }
     [[nodiscard]] VkPresentModeKHR wanted_present_mode() const;
     bool create_swapchain(std::string &error);
     void destroy_swapchain_views();
@@ -3051,6 +3092,8 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     lighting_bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     lighting_bindings[4] = lighting_bindings[3];
     lighting_bindings[4].binding = 4u;
+    // The shadow fragment path reads masks from the same frame region as the vertices.
+    lighting_bindings[3].stageFlags |= VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutCreateInfo lighting_layout_info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     lighting_layout_info.bindingCount = static_cast<std::uint32_t>(lighting_bindings.size());
     lighting_layout_info.pBindings = lighting_bindings.data();
@@ -3531,9 +3574,9 @@ bool VulkanRenderer::Impl::create_swapchain(std::string &error) {
     update_content_rect();
     present_mode = wanted_present_mode();
 
-    std::uint32_t image_count =
-        std::max(capabilities.minImageCount, present_mode == VK_PRESENT_MODE_MAILBOX_KHR ? 3u : 2u);
-    if (capabilities.maxImageCount != 0u) image_count = std::min(image_count, capabilities.maxImageCount);
+    // The interpolator waits at most 3 ms for an image before skipping a present.
+    const std::uint32_t image_count = pacing::image_count(capabilities.minImageCount, capabilities.maxImageCount,
+        present_mode == VK_PRESENT_MODE_MAILBOX_KHR || spare_fifo_image(frame_rate));
     // Transfer source only where offered: it is just for window captures.
     swapchain_usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
         (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
@@ -3664,6 +3707,201 @@ void VulkanRenderer::Impl::recreate_swapchain() {
         ImGui_ImplVulkan_SetMinImageCount(swapchain_min_images);
 }
 
+static bool fullscreen_pipeline(VkDevice device, VkRenderPass pass, VkPipelineLayout layout, VkShaderModule vertex,
+    VkShaderModule fragment, VkPipeline &result, std::string &error) {
+    std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vertex;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = fragment;
+    stages[1].pName = "main";
+    VkPipelineVertexInputStateCreateInfo vertex_input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount = 1u;
+    viewport.scissorCount = 1u;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    raster.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState blend_attachment{};
+    blend_attachment.colorWriteMask =
+        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    blend.attachmentCount = 1u;
+    blend.pAttachments = &blend_attachment;
+    const std::array<VkDynamicState, 2> dynamic_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamic_states.size());
+    dynamic.pDynamicStates = dynamic_states.data();
+    VkGraphicsPipelineCreateInfo pipeline_info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pipeline_info.stageCount = static_cast<std::uint32_t>(stages.size());
+    pipeline_info.pStages = stages.data();
+    pipeline_info.pVertexInputState = &vertex_input;
+    pipeline_info.pInputAssemblyState = &assembly;
+    pipeline_info.pViewportState = &viewport;
+    pipeline_info.pRasterizationState = &raster;
+    pipeline_info.pMultisampleState = &multisample;
+    VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    pipeline_info.pDepthStencilState = &depth;
+    pipeline_info.pColorBlendState = &blend;
+    pipeline_info.pDynamicState = &dynamic;
+    pipeline_info.layout = layout;
+    pipeline_info.renderPass = pass;
+    return check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &pipeline_info, nullptr, &result),
+        "vkCreateGraphicsPipelines", error);
+}
+
+void VulkanRenderer::Impl::destroy_scene_filter() {
+    destroy_target(filter.output);
+    vkDestroyPipeline(device, filter.pipeline, nullptr);
+    texture_sets.free(filter.set);
+    vkDestroyImageView(device, filter.view, nullptr);
+    vkDestroyImage(device, filter.image, nullptr);
+    vkFreeMemory(device, filter.memory, nullptr);
+    filter = {};
+}
+
+bool VulkanRenderer::Impl::prepare_scene_filter(std::string &error) {
+    if (filter.pipeline) return true;
+    if (!create_image(target_extent.width, target_extent.height, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, filter.image, filter.memory, filter.view,
+            VK_IMAGE_ASPECT_COLOR_BIT, error))
+        return false;
+    filter.set = texture_sets.allocate(error);
+    if (!filter.set) return false;
+    VkDescriptorImageInfo image{clamp_sampler, filter.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = filter.set;
+    write.descriptorCount = 1u;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &image;
+    vkUpdateDescriptorSets(device, 1u, &write, 0u, nullptr);
+
+    const auto module = [&](const auto &code, VkShaderModule &out) {
+        VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        info.codeSize = sizeof(code);
+        info.pCode = code;
+        return check(vkCreateShaderModule(device, &info, nullptr, &out), "vkCreateShaderModule", error);
+    };
+    VkShaderModule vertex{}, fragment{};
+    const bool ready = module(kRotateVertexShader, vertex) && module(kSceneFragmentShader, fragment) &&
+        fullscreen_pipeline(device, render_pass, pipeline_layout, vertex, fragment, filter.pipeline, error);
+    vkDestroyShaderModule(device, vertex, nullptr);
+    vkDestroyShaderModule(device, fragment, nullptr);
+    return ready;
+}
+
+// Keep the caller's pass state. When the scene ends without any HUD draws
+// the target is already closed and the filter is the last pass of the frame.
+void VulkanRenderer::Impl::filter_scene(
+    VkCommandBuffer commands, Target &target, const SceneOptions &options, bool pass_open, VkImage source) {
+    if (!source) source = target.color;
+    if (pass_open) vkCmdEndRenderPass(commands);
+    transition(commands, source, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    transition(commands, filter.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy copy{};
+    copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
+    copy.dstSubresource = copy.srcSubresource;
+    copy.extent = {target_extent.width, target_extent.height, 1u};
+    vkCmdCopyImage(commands, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, filter.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &copy);
+    perf::count_target_copy();
+    transition(commands, filter.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    transition(commands, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    // The full-screen triangle replaces every color sample. Keep depth for later GE draws.
+    pass.renderPass = discard_passes[1] ? discard_passes[1] : render_pass;
+    pass.framebuffer = target.framebuffer;
+    pass.renderArea = {{0, 0}, target_extent};
+    vkCmdBeginRenderPass(commands, &pass, VK_SUBPASS_CONTENTS_INLINE);
+    perf::count_render_pass();
+    const VkViewport viewport{0, 0, float(target_extent.width), float(target_extent.height), 0, 1};
+    vkCmdSetViewport(commands, 0, 1, &viewport);
+    vkCmdSetScissor(commands, 0, 1, &pass.renderArea);
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, filter.pipeline);
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0, 1, &filter.set, 0, nullptr);
+    static_assert(sizeof(SceneOptions) == 48);
+    vkCmdPushConstants(commands, pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+        sizeof(options), &options);
+    vkCmdDraw(commands, 3, 1, 0, 0);
+    if (!pass_open) vkCmdEndRenderPass(commands);
+}
+
+// Apply the preset after game HUD draws, before Yakumo overlays. Keep the
+// source intact for repeated presents, paused menus and framebuffer reads.
+VkImage VulkanRenderer::Impl::apply_color_preset(VkCommandBuffer commands, VkImage source) {
+    const auto &s = settings::current();
+    if (!s.color_correction || filter.failed || filter.output_failed) return source;
+    SceneOptions options;
+    using Preset = settings::ColorPreset;
+    const float strength = s.color_strength * .01f;
+    switch (s.color_preset) {
+    case Preset::Default:
+        return source;
+    case Preset::CustomRGB:
+        if (s.red_gain == 100 && s.green_gain == 100 && s.blue_gain == 100) return source;
+        options.red = s.red_gain * .01f;
+        options.green = s.green_gain * .01f;
+        options.blue = s.blue_gain * .01f;
+        break;
+    case Preset::Protan:
+    case Preset::Deutan:
+        if (!s.color_strength) return source;
+        options.blue_shift = s.color_preset == Preset::Protan ? strength : -strength;
+        break;
+    case Preset::Tritan:
+        if (!s.color_strength) return source;
+        options.red_shift = strength;
+        break;
+    }
+    if (!filter.output.color) {
+        std::string error;
+        if (!prepare_scene_filter(error)) {
+            destroy_scene_filter();
+            filter.failed = true;
+            std::cerr << "[render] scene filter disabled: " << error << "\n";
+            return source;
+        }
+        if (!create_target(filter.output, error)) {
+            destroy_target(filter.output);
+            filter.output_failed = true;
+            std::cerr << "[render] color preset disabled: " << error << "\n";
+            return source;
+        }
+        initialize_layouts(commands, filter.output);
+    }
+    filter_scene(commands, filter.output, options, false, source);
+    return filter.output.color;
+}
+
+void VulkanRenderer::Impl::finish_scene(Target &target, std::uint32_t address) {
+    if (!target.scene_started || target.scene_finished || filter.failed) return;
+    target.scene_finished = true;
+    std::string error;
+    if (!prepare_scene_filter(error)) {
+        destroy_scene_filter();
+        filter.failed = true;
+        std::cerr << "[render] scene filter disabled: " << error << "\n";
+        return;
+    }
+    flush_group();
+    if (interpolating && recording_frame.recorded) {
+        recording_frame.scene_options = scene_options;
+        recording_frame.scene_ends.emplace_back(address, recording_frame.groups.size());
+    }
+    filter_scene(command_buffer, target, scene_options, pass_active);
+    forget_bindings();
+    target.draw_serial = ++target_draw_counter;
+}
+
 #if defined(__ANDROID__)
 // The pass that turns the upright frame into a swapchain image, created the
 // first time a sideways display needs it.
@@ -3736,52 +3974,8 @@ bool VulkanRenderer::Impl::create_rotation_pipeline(std::string &error) {
     };
     if (!create_shader(kRotateVertexShader, sizeof(kRotateVertexShader), rotate_vertex)) return false;
     if (!create_shader(kRotateFragmentShader, sizeof(kRotateFragmentShader), rotate_fragment)) return false;
-    std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
-    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = rotate_vertex;
-    stages[0].pName = "main";
-    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = rotate_fragment;
-    stages[1].pName = "main";
-    VkPipelineVertexInputStateCreateInfo vertex_input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-    viewport.viewportCount = 1u;
-    viewport.scissorCount = 1u;
-    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.cullMode = VK_CULL_MODE_NONE;
-    raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    raster.lineWidth = 1.0f;
-    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState blend_attachment{};
-    blend_attachment.colorWriteMask =
-        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blend.attachmentCount = 1u;
-    blend.pAttachments = &blend_attachment;
-    const std::array<VkDynamicState, 2> dynamic_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamic_states.size());
-    dynamic.pDynamicStates = dynamic_states.data();
-    VkGraphicsPipelineCreateInfo pipeline_info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    pipeline_info.stageCount = static_cast<std::uint32_t>(stages.size());
-    pipeline_info.pStages = stages.data();
-    pipeline_info.pVertexInputState = &vertex_input;
-    pipeline_info.pInputAssemblyState = &assembly;
-    pipeline_info.pViewportState = &viewport;
-    pipeline_info.pRasterizationState = &raster;
-    pipeline_info.pMultisampleState = &multisample;
-    pipeline_info.pColorBlendState = &blend;
-    pipeline_info.pDynamicState = &dynamic;
-    pipeline_info.layout = rotate_layout;
-    pipeline_info.renderPass = rotate_render_pass;
-    return check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1u, &pipeline_info, nullptr, &rotate_pipeline),
-        "vkCreateGraphicsPipelines", error);
+    return fullscreen_pipeline(
+        device, rotate_render_pass, rotate_layout, rotate_vertex, rotate_fragment, rotate_pipeline, error);
 }
 
 bool VulkanRenderer::Impl::create_upright_images(std::string &error) {
@@ -4009,6 +4203,7 @@ void VulkanRenderer::Impl::submit_and_present(
 #endif
         transition(commands, target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         if (source != VK_NULL_HANDLE) {
+            source = apply_color_preset(commands, source);
             transition(
                 commands, source, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             record_game_blit(commands, source, target);
@@ -6670,6 +6865,7 @@ void VulkanRenderer::Impl::resize_targets(VkExtent2D extent) {
     }
     std::map<std::uint32_t, Target> old_targets = std::move(targets);
     targets.clear();
+    destroy_scene_filter();
     const VkExtent2D old_extent = target_extent;
     target_extent = extent;
     std::vector<std::pair<Target *, const Target *>> copies;
@@ -7007,6 +7203,21 @@ void VulkanRenderer::begin_frame() {
     impl.report_pipelines(false);
     impl.apply_texture_pack();
     impl.replacements.begin_frame(impl.frames);
+    const auto &video = settings::current();
+    const bool adjust = video.color_correction &&
+        (video.brightness != 100 || video.contrast != 100 || video.saturation != 100 || video.color_temperature != 100);
+    impl.scene_options = {0, video.fxaa, adjust, video.brightness * .01f, video.contrast * .01f,
+        video.saturation * .01f, (float(video.color_temperature) - 100.f) * .004f};
+    if (impl.scene_options.enabled()) {
+        for (auto &[address, target] : impl.targets) target.scene_started = target.scene_finished = false;
+    }
+    static const bool mask_shadows = [] {
+        const auto *flag = std::getenv("MHP3RD_SHADOW_MASK");
+        return !flag || flag[0] != '0';
+    }();
+    impl.shadows.begin_frame(settings::current().shadows, settings::current().soft_shadows,
+        settings::current().shadow_opacity, settings::current().contact_shadows,
+        mask_shadows && impl.gpu_decode_available && !impl.gpu_compat);
     if (texture_pack_trace() && impl.pack && impl.frames % 60u == 0u) {
         std::cout << "[texpack] frame " << impl.frames << ": " << impl.replaced_draws
                   << " draws replaced in 60 frames, " << impl.replacements.resident_count() << " images on the GPU ("
@@ -7155,8 +7366,8 @@ bool VulkanRenderer::gpu_decode() const {
         std::getenv("MHP3RD_CHECK_DIRECT_VERTICES") != nullptr || std::getenv("MHP3RD_TRACE_GE") != nullptr ||
         std::getenv("MHP3RD_TRACE_3D") != nullptr || std::getenv("MHP3RD_TRACE_SPRITES") != nullptr ||
         std::getenv("MHP3RD_TRACE_LIGHTING") != nullptr || std::getenv("MHP3RD_TRACE_FB_TEXTURES") != nullptr;
-    return !off && !needs_vertices && !perf::alternate_off(perf::NewPath::Direct) &&
-        !perf::alternate_off(perf::NewPath::GpuDecode);
+    return !off && !needs_vertices && settings::current().shadows == settings::ShadowQuality::Default &&
+        !perf::alternate_off(perf::NewPath::Direct) && !perf::alternate_off(perf::NewPath::GpuDecode);
 }
 
 std::string VulkanRenderer::gpu_problem() const {
@@ -7186,11 +7397,21 @@ void VulkanRenderer::begin_display_list() {
     impl_->last_texture = nullptr;
 }
 
-void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
+void VulkanRenderer::submit(const DrawCall &original, const GuestMemory &memory) {
     Impl &impl = *impl_;
     if (!impl.ready) return;
     const perf::SplitScope split(perf::Split::Draw);
     if (!impl.recording) begin_frame();
+    if (original.through && !original.clear_mode) {
+        while (const auto *water = impl.shadows.next_water_shadow(original.target)) submit_prepared(*water, memory);
+    }
+    const DrawCall *prepared = impl.shadows.prepare(original);
+    if (prepared) submit_prepared(*prepared, memory);
+    if (const auto *contact = impl.shadows.contact()) submit_prepared(*contact, memory);
+}
+
+void VulkanRenderer::submit_prepared(const DrawCall &call, const GuestMemory &memory) {
+    Impl &impl = *impl_;
     // Presents between flips fall due while the game draws, too: a busy
     // frame spends most of its time in here.
     if (impl.cycle_active && (++impl.draws_since_poll & 15u) == 0u)
@@ -7279,7 +7500,8 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     static const bool legacy_vertices = std::getenv("MHP3RD_NO_DIRECT_VERTICES") != nullptr;
     static const bool check_direct = std::getenv("MHP3RD_CHECK_DIRECT_VERTICES") != nullptr;
     const bool direct = raw ||
-        !legacy_vertices && !perf::alternate_off(perf::NewPath::Direct) && !call.through &&
+        !(impl.interpolating && impl.shadows.silhouette(call)) && !legacy_vertices &&
+            !perf::alternate_off(perf::NewPath::Direct) && !call.through &&
             (call.primitive == PrimitiveType::Triangles || call.primitive == PrimitiveType::TriangleStrip ||
                 call.primitive == PrimitiveType::TriangleFan) &&
             !trace && !trace3d && !trace_sprites;
@@ -7684,8 +7906,10 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     // group. Apply geometry only after UV clamping and the normal Fill fit;
     // offscreen pictures, the world and other menus keep their coordinates.
     hud::Transform hud_transform;
+    bool hud_draw = false;
     if (call.through && !call.clear_mode && impl.shows(call.target.color_address)) {
         const hud::Part part = hud::part(call.command_address, call.call_return);
+        hud_draw = part != hud::Part::None;
         hud_transform = hud::transform(settings::current().hud, part, fitted ? fit_x : 1.0f, fitted ? fit_y : 1.0f);
         if (!hud_transform.identity())
             for (GpuVertex &vertex : impl.scratch) hud_transform.point(vertex.x, vertex.y);
@@ -7791,7 +8015,11 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
             ((call.blend.fixed_source + call.blend.fixed_destination) & 0x00FFFFFFu) == 0x00FFFFFFu)
             key.destination_factor = kFactorInverseConstant;
         key.equation = call.blend.equation;
-        key.depth_test = call.depth.test_enabled && !call.through;
+        // A transparent through sprite resets depth inside the vendor
+        // preview. Vulkan needs the test enabled even for an ALWAYS write.
+        const bool depth_reset =
+            call.primitive == PrimitiveType::Sprites && call.depth.write_enabled && call.depth.function == 1u;
+        key.depth_test = call.depth.test_enabled && (!call.through || depth_reset);
         key.depth_write = call.depth.write_enabled;
         key.depth_function = call.depth.function;
         key.cull = call.culling_enabled && !call.through && call.primitive != PrimitiveType::Sprites;
@@ -7829,6 +8057,25 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
               call.texture.scale_u, call.texture.scale_v, call.texture.offset_u, call.texture.offset_v};
 
     if (call.clear_mode) push.texture_params = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (const auto *mask = impl.shadows.coverage(call)) {
+        // Empty mask texels must not overwrite alpha in the guest framebuffer.
+        key.alpha_test = true;
+        // Offsets in 16-byte units fit exactly in a float, including the last frame region.
+        static_assert(kVertexBufferTotal / 16 < (1u << 24u));
+        const auto at = (draw_end + 15u) & ~VkDeviceSize{15u};
+        if (at + mask->bytes() > impl.vertex_limit) {
+            report_frame_space_full("shadow mask");
+            return;
+        }
+        std::memcpy(static_cast<std::uint8_t *>(impl.vertex_mapped) + at, mask->pixels.data(), mask->bytes());
+        draw_end = at + mask->bytes();
+        const float offset = static_cast<float>(at / 16);
+        // x encodes interpolation, y and z identify the two poses, and the
+        // sign of the width selects hard cells or interpolated soft edges.
+        const float width = static_cast<float>(mask->width);
+        push.texture_params = {-1.f, offset, offset, impl.shadows.silhouette(call)->soft ? width : -width};
+        push.uv_transform = {1, 1, 0, 0};
+    }
 
     static const bool trace_fb = std::getenv("MHP3RD_TRACE_FB_TEXTURES") != nullptr;
     if (trace_fb && call.texture.enabled && !call.clear_mode) impl.trace_framebuffer_texture(call);
@@ -7860,6 +8107,8 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
             // with either UI texture mode, above x1 (#164).
             if (call.through && settings::current().ui_textures != settings::UiTextures::Off && impl.ui_scale() >= 2u)
                 push.texture_params[0] = 2.0f;
+            else if (!call.through && std::abs(call.projection[11]) > .001f && settings::current().anisotropy > 1)
+                push.texture_params[0] = 1.f + static_cast<float>(std::min(settings::current().anisotropy, 16u));
         }
     }
 
@@ -7906,6 +8155,14 @@ void VulkanRenderer::submit(const DrawCall &call, const GuestMemory &memory) {
     }
     {
         Impl::Target &drawn = impl.targets.at(call.target.color_address);
+        // Resolve once, before the first screen-space overlay. Use packet
+        // ownership for HUD sprites even if they sample another framebuffer.
+        if (impl.scene_options.enabled() && impl.shows(call.target.color_address) && !call.clear_mode) {
+            if (!call.through && std::abs(call.projection[11]) > .001f)
+                drawn.scene_started = true;
+            else if (call.through && (hud_draw || framebuffer_source.target == nullptr))
+                impl.finish_scene(drawn, call.target.color_address);
+        }
         const bool layout_changed =
             drawn.stride != call.target.color_stride || drawn.format != call.target.color_format;
         drawn.stride = call.target.color_stride;
@@ -8340,7 +8597,12 @@ void VulkanRenderer::Impl::record_draw_for_replay(const DrawCall &call, bool lit
         frame.groups.push_back(added);
     }
     ++frame.groups.back().draws;
-    frame.summaries.push_back(interpolation::summarize(call));
+    const auto *shadow = shadows.silhouette(call);
+    if (shadow) {
+        frame.groups.back().shadow = static_cast<std::uint32_t>(frame.shadows.size());
+        frame.shadows.push_back(*shadow);
+    }
+    frame.summaries.push_back(interpolation::summarize(call, shadow != nullptr));
     frame.group_of.push_back(static_cast<std::uint32_t>(frame.groups.size() - 1u));
 }
 
@@ -8684,13 +8946,26 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
     static const bool motion_guard = std::getenv("MHP3RD_INTERPOLATION_NO_MOTION_GUARD") == nullptr;
 
     replay_regions = 0u;
+    // Reuse the exact boundary recorded for the displayed buffer. This also
+    // covers relocated HUD packets and the first frame after a layout change.
+    std::size_t scene_end = older.groups.size() + 1;
+    if (filter.pipeline) {
+        for (const auto &[address, index] : older.scene_ends)
+            if (address == older.displayed) scene_end = index;
+    }
+    std::size_t group_index = 0;
     for (const ReplayGroup &drawn : older.groups) {
+        if (group_index++ == scene_end) {
+            filter_scene(commands, target, older.scene_options, true);
+            known = false;
+        }
         if (drawn.target != older.displayed) continue;
         // The regions this replay reads, for present_regions.
         if (drawn.vertex_base < static_cast<VkDeviceSize>(kFrameRegions) * kVertexBufferBytes)
             replay_regions |= 1u << static_cast<std::uint32_t>(drawn.vertex_base / kVertexBufferBytes);
         DrawState state = drawn.state;
         VkDeviceSize vertex_base = drawn.vertex_base;
+        std::uint32_t replay_count = drawn.count;
         std::int32_t partner = -1;
         std::uint32_t member = drawn.first_draw;
         for (std::uint32_t i = drawn.first_draw; i < drawn.first_draw + drawn.draws; ++i) {
@@ -8698,6 +8973,10 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             partner = matching.newer_of[i];
             member = i;
             break;
+        }
+        if (trace_interpolation && drawn.shadow != kNone && t > 0.0f) {
+            ++interpolation_stats.shadow_draws;
+            if (partner >= 0) ++interpolation_stats.shadow_pairs;
         }
         if (partner < 0 && t > 0.0f && motion_guard && camera_motion.valid &&
             older.summaries[drawn.first_draw].eligible) {
@@ -8783,6 +9062,46 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                 }
                 if (drawn.object == written_object && world == written_world) state.lighting[1] = written_offset;
             }
+            // A projected silhouette has different run lengths in every pose. Blend
+            // coverage in actor space and let the existing transform follow its owner.
+            if (drawn.shadow != kNone && next.shadow != kNone &&
+                older.shadows[drawn.shadow] != newer.shadows[next.shadow]) {
+                const auto &a = older.shadows[drawn.shadow], &b = newer.shadows[next.shadow];
+                const bool mask = state.push.texture_params[0] < 0.f;
+                const bool next_mask = next.state.push.texture_params[0] < 0.f;
+                if (mask != next_mask) {
+                    blended_shadow.clear();
+                } else if (mask) {
+                    ActorShadows::quad(a, b, t, blended_shadow);
+                } else {
+                    ActorShadows::blend(a, b, t, blended_shadow);
+                }
+                const VkDeviceSize at = (scratch_at + 15u) & ~VkDeviceSize{15u};
+                const VkDeviceSize bytes = blended_shadow.size() * sizeof(GpuVertex);
+                if (bytes && at + bytes <= scratch_end) {
+                    auto *vertices = reinterpret_cast<GpuVertex *>(mapped + at);
+                    if (mask) {
+                        // Both source masks stay alive until this present retires.
+                        replay_regions |= 1u << static_cast<std::uint32_t>(next.vertex_base / kVertexBufferBytes);
+                        state.push.texture_params[0] = -1.f - t;
+                        state.push.texture_params[2] = next.state.push.texture_params[1];
+                    }
+                    for (const auto &v : blended_shadow) {
+                        GpuVertex g{};
+                        g.x = v.position[0];
+                        g.y = v.position[1];
+                        g.z = v.position[2];
+                        g.u = v.texcoord[0];
+                        g.v = v.texcoord[1];
+                        g.color = v.color;
+                        *vertices++ = g;
+                    }
+                    vertex_base = at;
+                    scratch_at = at + bytes;
+                    replay_count = static_cast<std::uint32_t>(blended_shadow.size());
+                    if (trace_interpolation) ++interpolation_stats.shadow_blends;
+                }
+            }
             // A raw skinned group is skinned on the GPU: its bones are blended
             // instead, which blends the skinned vertices the same way.
             if (drawn.raw_block != kNone && next.raw_block != kNone && next.vertex_count == drawn.vertex_count) {
@@ -8853,10 +9172,11 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             vkCmdDrawIndexed(
                 commands, drawn.count, 1u, 0u, 0, drawn.raw ? static_cast<std::uint32_t>(vertex_base) : 0u);
         } else {
-            vkCmdDraw(commands, drawn.count, 1u, 0u, 0u);
+            vkCmdDraw(commands, replay_count, 1u, 0u, 0u);
         }
         ++replayed;
     }
+    if (scene_end == older.groups.size()) filter_scene(commands, target, older.scene_options, true);
     vkCmdEndRenderPass(commands);
     interpolation_stats.groups += replayed;
     interpolation_stats.flipbook_steps += flipbook_steps;
@@ -8892,6 +9212,9 @@ void VulkanRenderer::Impl::report_interpolation() {
     const std::uint32_t reasons_known =
         stats.plain_newest + stats.plain_oldest + stats.plain_cut + stats.plain_textures;
     if (trace_interpolation) {
+        if (stats.shadow_draws)
+            std::printf("[interp] actor shadows: %u/%u matched, %u changed silhouettes blended\n", stats.shadow_pairs,
+                stats.shadow_draws, stats.shadow_blends);
         std::string cuts;
         for (const auto &[reason, count] : stats.cuts) cuts += ", " + reason + " " + std::to_string(count);
         std::printf("[interp] %.0f of %.0f fps, %u frames: matched %.1f%% of %.0f draws per frame; camera up to "
@@ -9133,6 +9456,11 @@ bool VulkanRenderer::present(
     // Show the target the guest flipped to; fall back to whatever was drawn last.
     auto displayed = impl.targets.find(display_address);
     if (displayed == impl.targets.end()) displayed = impl.targets.find(impl.last_drawn_target);
+    // With the HUD hidden the world may be the last thing drawn.
+    if (impl.scene_options.enabled() && displayed != impl.targets.end() && !impl.holding &&
+        displayed->second.scene_started && !displayed->second.scene_finished) {
+        impl.finish_scene(displayed->second, displayed->first);
+    }
     VkImage source = displayed != impl.targets.end() ? displayed->second.color : VK_NULL_HANDLE;
     impl.presented_target = displayed != impl.targets.end() ? displayed->first : 0u;
     if (impl.holding) source = impl.held.color;
@@ -9289,6 +9617,7 @@ void VulkanRenderer::set_frame_rate(settings::FrameRate rate) {
     if (!impl_) return;
     Impl &impl = *impl_;
     if (impl.frame_rate == rate) return;
+    if (impl.spare_fifo_image(impl.frame_rate) != impl.spare_fifo_image(rate)) impl.swapchain_dirty = true;
     impl.frame_rate = rate;
     impl.request_display_rate();
     impl.governor.set_requested(rate == settings::FrameRate::Fps30 ? 30.0 : impl.wanted_rate());
@@ -9357,7 +9686,6 @@ bool VulkanRenderer::read_frame(std::vector<std::uint8_t> &pixels, std::uint32_t
 
     auto shown = impl.targets.find(impl.presented_target);
     if (shown == impl.targets.end()) return false;
-    const VkImage captured = shown->second.color;
     width = impl.target_extent.width;
     height = impl.target_extent.height;
     const VkDeviceSize bytes = static_cast<VkDeviceSize>(width) * height * 4u;
@@ -9385,6 +9713,7 @@ bool VulkanRenderer::read_frame(std::vector<std::uint8_t> &pixels, std::uint32_t
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(commands, &begin);
+    const VkImage captured = impl.apply_color_preset(commands, shown->second.color);
     impl.transition(commands, captured, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy copy{};
     copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u};
@@ -9425,6 +9754,7 @@ void VulkanRenderer::shutdown() {
     vkDeviceWaitIdle(impl.device);
     // The interface may still be up when the game quits from its menu.
     if (impl.ui_ready && ImGui::GetCurrentContext() != nullptr) ImGui_ImplVulkan_Shutdown();
+    impl.destroy_scene_filter();
     impl.ui_ready = false;
     impl.destroy_swapchain_views();
 #if defined(__ANDROID__)
