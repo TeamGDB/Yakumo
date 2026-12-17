@@ -10,6 +10,7 @@
 #include "kernel/fast_forward.hpp"
 
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -164,6 +165,7 @@ struct Settings {
     // Network (ad hoc play through a PSP ad hoc server)
     bool adhoc{};                          // wireless switch on: the game may go on line
     std::string adhoc_server;              // host or host:port of the server; empty: none
+    std::uint16_t adhoc_port_offset{};     // multiplayer game ports, independent of the server address
     std::string adhoc_nickname;            // shown to other players; empty: the hunter name
     std::string adhoc_mac;                 // this player's virtual MAC, made up on first use
     std::vector<std::string> adhoc_recent; // sessions joined lately, the latest first
@@ -260,6 +262,16 @@ std::optional<std::string> prepare_controls_edit(Settings &settings);
 // After the layout in use was changed: the chosen preset of the player's
 // keeps it.
 void controls_edited(Settings &settings);
+
+// Both the network menu and settings.ini keep the previous offset on invalid input.
+[[nodiscard]] inline bool parse_port_offset(const std::string &text, std::uint16_t &offset) {
+    std::uint16_t value{};
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || value > 60000u) return false;
+    offset = value;
+    return true;
+}
 
 // settings.ini's keys and values, read over defaults() without the
 // environment, and written back; for the tests. Controls written by earlier

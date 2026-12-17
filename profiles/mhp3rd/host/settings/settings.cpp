@@ -526,6 +526,9 @@ const std::vector<Field> &fields() {
         {"network.adhoc", "MHP3RD_ADHOC", [](Settings &s, const std::string &t) { return parse_bool(t, s.adhoc); },
             [](const Settings &s) { return std::string(s.adhoc ? "1" : "0"); },
             [](Settings &s, const char *t) { s.adhoc = variable_flag(t); }},
+        {"network.port_offset", nullptr,
+            [](Settings &s, const std::string &t) { return parse_port_offset(t, s.adhoc_port_offset); },
+            [](const Settings &s) { return std::to_string(s.adhoc_port_offset); }, nullptr},
         {"network.server", "MHP3RD_ADHOC_SERVER",
             [](Settings &s, const std::string &t) {
                 s.adhoc_server = t;
