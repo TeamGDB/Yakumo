@@ -3976,6 +3976,19 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
     renderer.pump_events();
     expect(renderer.adaptive_touch_controls().weapon_posture() == input::touch::WeaponPosture::Sheathed,
         "renderer receives the local actor's sheathed state");
+    // Lose the character record while the quest actor still carries the sword.
+    equipment.store16(game::kCharacter, 0u);
+    equipment.store32(0x09FF53B0u, 0x09500000u);
+    equipment.store32(0x088A6DD0u, 0xAE020488u);
+    equipment.store32(0x088A6DE0u, 0xA2020062u);
+    equipment.store8(0x09100062u, 7u);
+    equipment.store8(0x09100489u, 12u);
+    equipment.store16(0x0910048Au, 7u);
+    game::weapon::refresh(equipment);
+    renderer.pump_events();
+    expect(renderer.adaptive_touch_controls().weapon_profile() == input::touch::AttackProfile::LongSword &&
+            renderer.adaptive_touch_controls().weapon_posture() == input::touch::WeaponPosture::Sheathed,
+        "the quest actor keeps contextual icons instead of ordinary Triangle and R");
     draw_overlay();
     finger(SDL_EVENT_FINGER_DOWN, 80, adaptive_at);
     expect((renderer.pad().buttons & 0x1000u) != 0, "sheathed SDL press draws without gesture delay");
@@ -3987,6 +4000,11 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
         "actual posture publication releases draw contact and restores gesture profile");
     draw_overlay();
     finger(SDL_EVENT_FINGER_UP, 80, adaptive_at);
+    equipment.store16(game::kCharacter, 0xFF34);
+    // Later equipment tests deliberately remove both sources of identity.
+    equipment.store32(0x09100488u, 0u);
+    equipment.store8(0x09100062u, 0u);
+    equipment.store32(0x09FF53B0u, 0u);
     equipment.store32(0x0A05E600u, 0u);
     game::weapon::refresh(equipment);
     renderer.pump_events();

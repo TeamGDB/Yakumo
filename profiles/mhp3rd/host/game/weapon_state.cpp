@@ -2,6 +2,7 @@
 
 #include "game/equipment_models.hpp"
 #include "game/control_context.hpp"
+#include "game/game_data.hpp"
 #include "game/guest_ram.hpp"
 #include <algorithm>
 #include <bit>
@@ -19,18 +20,15 @@ std::optional<Equipped> &snapshot() {
     static std::optional<Equipped> value;
     return value;
 }
-} // namespace
-
-std::optional<Equipped> read(const Ram &ram) {
+std::optional<Equipped> character_weapon(const Ram &ram) {
     const auto piece = carried_weapon(ram);
     if (!piece || piece->id == 0u) return std::nullopt;
     // carried_weapon rejects armor, the unused kind 10 and unknown kinds.
     return Equipped{static_cast<Type>(piece->kind), piece->id};
 }
 
-namespace {
 std::uint32_t local_actor(const Ram &ram) {
-    if (!read(ram) || control_context::read(ram).scene != control_context::Scene::Quest) return 0u;
+    if (control_context::read(ram).scene != control_context::Scene::Quest) return 0u;
     // NPJB-40001: the camera calls the six-slot actor lookup at 0x088B6B30.
     // Validate its table access and the camera's test of actor +0x27C bit 3.
     if (!ram.contains(0x088B6B68u, 4u) || ram.load32(0x088B6B68u) != 0x8C420008u || !ram.contains(0x088E49C8u, 4u) ||
@@ -47,18 +45,41 @@ std::uint32_t local_actor(const Ram &ram) {
         if (local && local != actor) return 0u;
         local = actor;
     }
-    if (!local) return 0u;
     return local;
 }
+
+std::optional<Equipped> actor_weapon(const Ram &ram, std::uint32_t actor) {
+    // The quest initializer copies the weapon to +0x488 and separately
+    // stores kind - 5 at +0x62. The copy has no reliable inventory used flag.
+    if (!actor || !mapped(ram, actor, 0x48Cu) || control_context::read(ram).interface_open ||
+        !ram.contains(0x088A6DD0u, 20u) || ram.load32(0x088A6DD0u) != 0xAE020488u ||
+        ram.load32(0x088A6DE0u) != 0xA2020062u)
+        return std::nullopt;
+    const auto kind = ram.load8(actor + 0x489u);
+    const auto id = ram.load16(actor + 0x48Au);
+    if (!id || !is_weapon(kind) || ram.load8(actor + 0x62u) != kind - 5u) return std::nullopt;
+    return Equipped{static_cast<Type>(kind), id};
 }
+
+Posture actor_posture(const Ram &ram, std::uint32_t actor) {
+    return (ram.load32(actor + 0x27Cu) & 8u) ? Posture::Drawn : Posture::Sheathed;
+}
+} // namespace
+
+std::optional<Equipped> read(const Ram &ram) {
+    if (auto equipped = character_weapon(ram)) return equipped;
+    return actor_weapon(ram, local_actor(ram));
+}
+
 std::uint32_t hunter_actor(const Ram &ram) {
-    return local_actor(ram);
+    // Damage attribution still requires the loaded character record.
+    return character_weapon(ram) ? local_actor(ram) : 0u;
 }
 
 Posture read_posture(const Ram &ram) {
     const auto actor = local_actor(ram);
-    if (!actor) return Posture::Unknown;
-    return (ram.load32(actor + 0x27Cu) & 8u) ? Posture::Drawn : Posture::Sheathed;
+    if (!actor || (!character_weapon(ram) && !actor_weapon(ram, actor))) return Posture::Unknown;
+    return actor_posture(ram, actor);
 }
 
 std::optional<LongSwordActions> read_actions(const Ram &ram) {
@@ -135,9 +156,11 @@ Posture current_posture() {
 }
 
 bool refresh(const Ram &ram) {
-    posture = read_posture(ram);
-    actions = read_actions(ram);
-    const auto next = read(ram);
+    const auto actor = local_actor(ram);
+    auto next = character_weapon(ram);
+    if (!next) next = actor_weapon(ram, actor);
+    posture = actor && next ? actor_posture(ram, actor) : Posture::Unknown;
+    actions = next && next->type == Type::LongSword && posture == Posture::Drawn ? read_actions(ram) : std::nullopt;
     auto &previous = snapshot();
     const bool changed = previous != next;
     previous = next;
