@@ -19,6 +19,8 @@ The client and the server speak two protocols designed by others; thanks to that
 
 PPSSPP speaks both of them too.
 
+The client applies the configured port offset to PDP and PTP game ports at the relay boundary. Guest socket state and the server's TCP endpoints keep their original numbers. The offset range and wire behavior follow the protocol details in PPSSPP's [settings](https://github.com/hrydgard/ppsspp/blob/master/Core/Config.cpp), [ad hoc port handling](https://github.com/hrydgard/ppsspp/blob/master/Core/HLE/sceNetAdhoc.cpp) and [relay transport](https://github.com/hrydgard/ppsspp/blob/master/Core/HLE/AdhocTransportRelay.cpp).
+
 The implementation in this directory was written for Yakumo and tested against running servers; [`docs/SOURCE_PROVENANCE.md`](../../../../docs/SOURCE_PROVENANCE.md#ad-hoc-networking) records what it is based on. Local network discovery (`discovery.cpp`, UDP 27314) is Yakumo's own protocol, described in `discovery.hpp`; other projects are welcome to implement it too.
 
 ## Connection to the rest of Yakumo

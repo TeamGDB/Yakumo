@@ -29,7 +29,19 @@ struct Identity {
     std::string server; // host name or address, optionally host:port for adhocctl
     std::string nickname;
     Mac mac{};
-    std::string product; // the game's product code, for example ULJM05800
+    std::string product;         // the game's product code, for example ULJM05800
+    std::uint16_t port_offset{}; // applied only to game ports on the relay
+
+    // PPSSPP uses 16-bit arithmetic. Zero denotes an absent port in relay
+    // records, so a nonzero port that wraps to zero is sent as 65535.
+    [[nodiscard]] std::uint16_t relay_port(std::uint16_t port) const {
+        if (!port) return 0u;
+        const auto shifted = static_cast<std::uint16_t>(port + port_offset);
+        return shifted ? shifted : 0xFFFFu;
+    }
+    [[nodiscard]] std::uint16_t game_port(std::uint16_t port) const {
+        return port ? static_cast<std::uint16_t>(port - port_offset) : 0u;
+    }
 };
 
 // What the game sees of the matchmaking service.
