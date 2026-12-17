@@ -4,7 +4,6 @@
 #include "platform/utf8_path.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -18,15 +17,6 @@
 #include <vector>
 
 namespace mhp3rd::settings {
-bool parse_port_offset(const std::string &text, std::uint16_t &offset) {
-    std::uint16_t value{};
-    const auto end = text.data() + text.size();
-    const auto parsed = std::from_chars(text.data(), end, value);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || value > 60000u) return false;
-    offset = value;
-    return true;
-}
-
 input::touch::AdaptiveLayout &adaptive_layout(Settings &s, input::touch::AdaptiveMode mode) {
     return mode == input::touch::AdaptiveMode::Hub      ? s.touch_adaptive_hub
         : mode == input::touch::AdaptiveMode::Interface ? s.touch_adaptive_interface
