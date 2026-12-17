@@ -109,7 +109,9 @@ std::uint16_t start_server(Server &server) {
     return 0;
 }
 
-void server_and_client() {
+void server_and_client(std::uint16_t offset) {
+    // The raw peer speaks wire ports independently of the Yakumo client.
+    const auto shifted = [offset](unsigned port) { return static_cast<std::uint16_t>(port + offset); };
     Server server;
     const std::uint16_t port = start_server(server);
     check(port != 0u, "the server starts on a free port pair");
@@ -126,6 +128,7 @@ void server_and_client() {
     Identity identity;
     identity.server = "127.0.0.1:" + std::to_string(port);
     identity.nickname = "HunterA";
+    identity.port_offset = offset;
     identity.mac = kMacA;
     identity.product = kProduct;
     a.start(identity);
@@ -161,7 +164,7 @@ void server_and_client() {
     // Datagrams.
     const int pdp = a.pdp_open(10000, 8192);
     Raw b_pdp(relay_port);
-    b_pdp.send(relay::init(relay::kInitPdp, kMacB, 10000, Mac{}, 0));
+    b_pdp.send(relay::init(relay::kInitPdp, kMacB, shifted(10000), Mac{}, 0));
     check(wait_until([&] {
         const Diagnostics d = a.diagnostics();
         return d.relay_links_wanted == 1u && d.relay_links_up == 1u;
@@ -172,11 +175,11 @@ void server_and_client() {
     a.pdp_send(pdp, kBroadcastMac, 10000, hello.data(), hello.size());
     const auto header = b_pdp.read(relay::kPdpHeaderSize);
     const auto body = header ? b_pdp.read(wire::get32(header->data() + 10)) : std::nullopt;
-    check(header && wire::get_mac(header->data()) == kMacA && wire::get16(header->data() + 8) == 10000 && body &&
-            *body == hello,
+    check(header && wire::get_mac(header->data()) == kMacA && wire::get16(header->data() + 8) == shifted(10000) &&
+            body && *body == hello,
         "A's broadcast datagram reaches B with A as the sender");
     const std::string reply = "hello from B";
-    b_pdp.send(relay::pdp_header(kMacA, 10000, static_cast<std::uint32_t>(reply.size())) + reply);
+    b_pdp.send(relay::pdp_header(kMacA, shifted(10000), static_cast<std::uint32_t>(reply.size())) + reply);
     std::optional<Datagram> got;
     check(wait_until([&] { return (got = a.pdp_receive(pdp)).has_value(); }) && got->source == kMacB &&
             got->port == 10000 && got->data == reply,
@@ -192,11 +195,14 @@ void server_and_client() {
         "A's listening socket links to the relay");
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     Raw b_stream(relay_port);
-    b_stream.send(relay::init(relay::kInitPtpConnect, kMacB, 30000, kMacA, 20001));
+    b_stream.send(relay::init(relay::kInitPtpConnect, kMacB, shifted(30000), kMacA, shifted(20001)));
     int accepted = 0;
     check(wait_until([&] { return (accepted = a.ptp_accept(listener)) != 0; }), "A gets B's connection request");
     const auto established = b_stream.read(relay::kPtpNoticeSize);
-    check(established && wire::get_mac(established->data()) == kMacA && wire::get16(established->data() + 8) == 20001,
+    check(a.ptp_info(accepted).local_port == 20001 && a.ptp_info(accepted).peer_port == 30000,
+        "accepted connections expose the original PSP ports");
+    check(established && wire::get_mac(established->data()) == kMacA &&
+            wire::get16(established->data() + 8) == shifted(20001),
         "B is told the stream is established");
     const std::string ping = "quest start";
     check(a.ptp_send(accepted, ping.data(), ping.size()) == ping.size(), "A queues stream data");
@@ -217,15 +223,17 @@ void server_and_client() {
 
     // A stream from A to B's listening socket.
     Raw b_listen(relay_port);
-    b_listen.send(relay::init(relay::kInitPtpListen, kMacB, 20002, Mac{}, 0));
+    b_listen.send(relay::init(relay::kInitPtpListen, kMacB, shifted(20002), Mac{}, 0));
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const int opened = a.ptp_open(0, kMacB, 20002, 8192, 200000, 10);
     const auto request = b_listen.read(relay::kPtpNoticeSize);
     check(request && wire::get_mac(request->data()) == kMacA, "B's listening socket hears A's request");
     if (request) {
         const std::uint16_t a_port = wire::get16(request->data() + 8);
+        check(a_port == shifted(a.ptp_info(opened).local_port) && a.ptp_info(opened).peer_port == 20002,
+            "outgoing connections offset the allocated port only on the wire");
         Raw b_accept(relay_port);
-        b_accept.send(relay::init(relay::kInitPtpAccept, kMacB, 20002, kMacA, a_port));
+        b_accept.send(relay::init(relay::kInitPtpAccept, kMacB, shifted(20002), kMacA, a_port));
         const auto accept_notice = b_accept.read(relay::kPtpNoticeSize);
         check(accept_notice && wire::get_mac(accept_notice->data()) == kMacA &&
                 wire::get16(accept_notice->data() + 8) == a_port,
@@ -392,7 +400,14 @@ int main(int argc, char **argv) {
     bool clean = true;
     for (int run = 0; run < 5 && clean; ++run) clean = exits_cleanly(argv[0], "--exit-while-hosting");
     check(clean, "a hosting process that just returns exits with 0, five times");
-    server_and_client();
+    Identity ports;
+    ports.port_offset = 10000;
+    check(ports.relay_port(0) == 0 && ports.game_port(0) == 0 && ports.relay_port(55536) == 65535 &&
+            ports.relay_port(55537) == 1 && ports.game_port(1) == 55537,
+        "relay offsets preserve zero and wrap nonzero ports without emitting zero");
+    server_and_client(0);
+    server_and_client(10000);
+    server_and_client(60000);
     discovery(37500);
     std::cout << (failures == 0 ? "all ad hoc tests passed" : std::to_string(failures) + " failed") << std::endl;
     return failures == 0 ? 0 : 1;

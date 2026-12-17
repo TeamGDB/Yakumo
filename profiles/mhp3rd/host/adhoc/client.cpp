@@ -437,18 +437,23 @@ struct Client::Impl {
     // Everything below runs with `mutex` held unless it says otherwise.
 
     bool port_taken(std::uint16_t port, bool stream) const {
+        const auto wire_port = identity.relay_port(port);
         if (stream) {
             for (const auto &[handle, socket] : streams)
-                if (socket.local_port == port && !socket.closing && socket.kind == StreamKind::Listen) return true;
+                if (identity.relay_port(socket.local_port) == wire_port && !socket.closing &&
+                    socket.kind == StreamKind::Listen)
+                    return true;
             return false;
         }
         for (const auto &[handle, socket] : datagrams)
-            if (socket.port == port && !socket.closing) return true;
+            if (identity.relay_port(socket.port) == wire_port && !socket.closing) return true;
         return false;
     }
 
     std::uint16_t ephemeral_port(bool stream) const {
         for (std::uint32_t port = kFirstEphemeralPort; port < 0xFFFFu; ++port) {
+            // Avoid the two ports that can alias at the wrap boundary.
+            if (identity.relay_port(static_cast<std::uint16_t>(port)) == 0xFFFFu) continue;
             bool used = port_taken(static_cast<std::uint16_t>(port), stream);
             if (stream) {
                 for (const auto &[handle, socket] : streams)
@@ -730,7 +735,8 @@ struct Client::Impl {
                     std::to_string(delay.count()) + " ms");
             }
             if (!socket.link.active() && joined && server && now >= socket.retry_at) {
-                start_relay(socket.link, relay::init(relay::kInitPdp, identity.mac, socket.port, Mac{}, 0u),
+                start_relay(socket.link,
+                    relay::init(relay::kInitPdp, identity.mac, identity.relay_port(socket.port), Mac{}, 0u),
                     "pdp " + format_mac(identity.mac) + " port " + std::to_string(socket.port));
             }
             if (socket.link.open && socket.link.input.empty() && now - socket.link.started > milliseconds(3000))
@@ -747,7 +753,7 @@ struct Client::Impl {
                 if (in.size() - offset < relay::kPdpHeaderSize) break;
                 Datagram datagram;
                 datagram.source = wire::get_mac(in.data() + offset);
-                datagram.port = wire::get16(in.data() + offset + 8);
+                datagram.port = identity.game_port(wire::get16(in.data() + offset + 8));
                 socket.partial_size = wire::get32(in.data() + offset + 10);
                 socket.partial = std::move(datagram);
                 offset += relay::kPdpHeaderSize;
@@ -802,7 +808,8 @@ struct Client::Impl {
                 }
                 if (!socket.link.active() && joined && server && now >= socket.retry_at) {
                     start_relay(socket.link,
-                        relay::init(relay::kInitPtpListen, identity.mac, socket.local_port, Mac{}, 0u),
+                        relay::init(
+                            relay::kInitPtpListen, identity.mac, identity.relay_port(socket.local_port), Mac{}, 0u),
                         "ptp listen port " + std::to_string(socket.local_port));
                 }
                 while (!socket.backlog.empty() && now - socket.backlog.front().arrived > kPendingConnectionLife)
@@ -830,8 +837,8 @@ struct Client::Impl {
                         now >= socket.retry_at) {
                         socket.notice_seen = false;
                         start_relay(socket.link,
-                            relay::init(
-                                relay::kInitPtpConnect, identity.mac, socket.local_port, socket.peer, socket.peer_port),
+                            relay::init(relay::kInitPtpConnect, identity.mac, identity.relay_port(socket.local_port),
+                                socket.peer, identity.relay_port(socket.peer_port)),
                             "ptp connect " + std::to_string(socket.local_port) + " -> " + format_mac(socket.peer) +
                                 " port " + std::to_string(socket.peer_port));
                     }
@@ -843,8 +850,8 @@ struct Client::Impl {
                     socket.accept_pending = false;
                     if (server)
                         start_relay(socket.link,
-                            relay::init(
-                                relay::kInitPtpAccept, identity.mac, socket.local_port, socket.peer, socket.peer_port),
+                            relay::init(relay::kInitPtpAccept, identity.mac, identity.relay_port(socket.local_port),
+                                socket.peer, identity.relay_port(socket.peer_port)),
                             "ptp accept " + std::to_string(socket.local_port) + " <- " + format_mac(socket.peer) +
                                 " port " + std::to_string(socket.peer_port));
                     if (!socket.link.active()) socket.state = StreamState::Disconnected;
@@ -874,7 +881,7 @@ struct Client::Impl {
             while (in.size() - offset >= relay::kPtpNoticeSize) {
                 PendingConnection pending;
                 pending.mac = wire::get_mac(in.data() + offset);
-                pending.port = wire::get16(in.data() + offset + 8);
+                pending.port = identity.game_port(wire::get16(in.data() + offset + 8));
                 pending.arrived = Clock::now();
                 offset += relay::kPtpNoticeSize;
                 trace("relay < ptp " + std::to_string(handle) + " connection request from " + format_mac(pending.mac) +
@@ -1246,7 +1253,8 @@ void Client::start(const Identity &identity) {
     std::lock_guard lock(impl_->mutex);
     Impl &s = *impl_;
     const bool same = s.active && s.identity.server == identity.server && s.identity.mac == identity.mac &&
-        s.identity.nickname == identity.nickname && s.identity.product == identity.product;
+        s.identity.nickname == identity.nickname && s.identity.product == identity.product &&
+        s.identity.port_offset == identity.port_offset;
     if (same) return;
     s.stop_ctl = true;
     s.logged_in = false;
@@ -1427,7 +1435,7 @@ bool Client::pdp_send(int handle, const Mac &destination, std::uint16_t port, co
         }
         ++s.traffic.packets_out;
         s.traffic.bytes_out += size;
-        socket.link.output += relay::pdp_header(target, port, static_cast<std::uint32_t>(size));
+        socket.link.output += relay::pdp_header(target, s.identity.relay_port(port), static_cast<std::uint32_t>(size));
         socket.link.output.append(static_cast<const char *>(data), size);
         trace("relay > pdp " + std::to_string(handle) + " to " + format_mac(target) + " port " + std::to_string(port) +
             " size " + std::to_string(size));

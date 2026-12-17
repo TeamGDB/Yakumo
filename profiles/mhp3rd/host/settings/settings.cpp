@@ -4,6 +4,7 @@
 #include "platform/utf8_path.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -17,6 +18,15 @@
 #include <vector>
 
 namespace mhp3rd::settings {
+bool parse_port_offset(const std::string &text, std::uint16_t &offset) {
+    std::uint16_t value{};
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || value > 60000u) return false;
+    offset = value;
+    return true;
+}
+
 input::touch::AdaptiveLayout &adaptive_layout(Settings &s, input::touch::AdaptiveMode mode) {
     return mode == input::touch::AdaptiveMode::Hub  ? s.touch_adaptive_hub
         : input::touch::uses_interface_layout(mode) ? s.touch_adaptive_interface
@@ -595,6 +605,9 @@ const std::vector<Field> &fields() {
         {"network.adhoc", "MHP3RD_ADHOC", [](Settings &s, const std::string &t) { return parse_bool(t, s.adhoc); },
             [](const Settings &s) { return std::string(s.adhoc ? "1" : "0"); },
             [](Settings &s, const char *t) { s.adhoc = variable_flag(t); }},
+        {"network.port_offset", nullptr,
+            [](Settings &s, const std::string &t) { return parse_port_offset(t, s.adhoc_port_offset); },
+            [](const Settings &s) { return std::to_string(s.adhoc_port_offset); }, nullptr},
         {"network.server", "MHP3RD_ADHOC_SERVER",
             [](Settings &s, const std::string &t) {
                 s.adhoc_server = t;

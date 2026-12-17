@@ -372,6 +372,16 @@ void test_crisp_text() {
     check(!from_entries(off).crisp_text, "and off stays off");
 }
 
+void test_port_offset() {
+    check(from_entries({}).adhoc_port_offset == 0, "existing network clients keep unshifted ports");
+    for (const auto *value : {"0", "1", "10000", "60000"})
+        check(to_entries(from_entries({{"network.port_offset", value}})).at("network.port_offset") == value,
+            "game port offset survives a settings round trip");
+    for (const auto *value : {"", "-1", "1a", "60001", "65536", "99999999999"})
+        check(from_entries({{"network.port_offset", value}}).adhoc_port_offset == 0,
+            "invalid offsets do not change game ports");
+}
+
 void test_background_settings() {
     for (const auto platform : {Platform::Desktop, Platform::Android}) {
         const auto values = defaults_for(platform);
@@ -616,6 +626,7 @@ int main() {
             "invalid PSP values preserve defaults and cannot disable menu access");
     }
     test_performance_modes();
+    test_port_offset();
     test_background_settings();
     test_crisp_text();
     test_layered_armor();
