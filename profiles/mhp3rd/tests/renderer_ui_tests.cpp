@@ -6482,6 +6482,12 @@ void menu_contracts(gpu::VulkanRenderer &renderer, psprecomp::Runtime &runtime, 
     edit_menu_text("##server", "example.invalid :49112");
     expect(settings::current().adhoc_server == "example.invalid:49112",
         "server field filters whitespace and commits the actual configured endpoint");
+    edit_menu_text("##port_offset", "1a0000");
+    expect(
+        settings::current().adhoc_port_offset == 10000 && settings::current().adhoc_server == "example.invalid:49112",
+        "port offset accepts digits without changing the server endpoint");
+    edit_menu_text("##port_offset", "60001");
+    expect(settings::current().adhoc_port_offset == 10000, "out-of-range port offsets leave the previous value intact");
     edit_menu_text("##nickname", "Niéck");
     expect(settings::current().adhoc_nickname == "Nick",
         "nickname field accepts printable ASCII while filtering non-ASCII input");
@@ -6489,6 +6495,7 @@ void menu_contracts(gpu::VulkanRenderer &renderer, psprecomp::Runtime &runtime, 
     change_video("Restore Network Defaults", ImGuiKey_Space);
     expect(settings::current().adhoc == settings::defaults().adhoc &&
             settings::current().adhoc_server == settings::defaults().adhoc_server &&
+            settings::current().adhoc_port_offset == 0 &&
             settings::current().adhoc_nickname == settings::defaults().adhoc_nickname &&
             settings::current().adhoc_mac == retained_mac,
         "network defaults restore wireless/server/nickname while preserving the local identity");

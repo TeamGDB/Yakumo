@@ -697,6 +697,7 @@ The Android app starts from other defaults where a phone differs, with the same 
 | System | Remind Me to Back Up After Updates | `saves.backup_reminder` | `MHP3RD_BACKUP_REMINDER` | On (default): the first start of a new release asks you to back up your saves; see [Backups](#where-saves-live-and-how-to-back-them-up). `saves.backup_reminded` records the release that last asked |
 | Network | Ad Hoc Play | `network.adhoc` | `MHP3RD_ADHOC` | Off (default) or on; off, the game reports the wireless switch as off |
 | Network | Server | `network.server` | `MHP3RD_ADHOC_SERVER` | Host name or address of a PSP ad hoc server, optionally `host:port`; empty by default |
+| Network | Port Offset | `network.port_offset` | | Game port offset from 0 to 60000. Defaults to 0. Match the other players in your hall. |
 | Network | Nickname | `network.nickname` | `MHP3RD_ADHOC_NICKNAME` | The name other players see; empty uses the hunter name |
 
 Everything applies without a restart, apart from mods that change a file's size (see [Mods](#mods)); the name settings take effect the next time the game asks for a name. The System section has *Resume*, *Take a Screenshot* and *Open the Screenshots Folder* (see [Screenshots](#screenshots)), *Open the Data Folder*, *Set Up Game Data Again…* and *Quit Game* (both of the last two ask first), the *Saves* rows described under [Saving and loading](#importing-a-save-from-a-psp), and the build version, the data and saves folders and the GPU. Each section but Mods has a button that restores its defaults.
@@ -945,7 +946,7 @@ Hosting and joining turn **Ad Hoc Play** on and fill in **Server** (the host's o
 
 **Ports.** The built-in server listens on every network interface on TCP **27312** (matchmaking) and **27313** (relay); a host answers address checks on UDP 27312 and announces itself to UDP **27314** on the local network, by broadcast and on the multicast group 239.255.27.14. On a LAN or a VPN nothing needs to be forwarded, though a firewall on the host may ask to let Yakumo accept connections: allow it (on Windows, for private networks). To host over the plain internet, forward TCP 27312 and 27313 on the host's router to the host, and give the others your public address; a VPN is usually simpler. `network.host_port` in `settings.ini` (or `MHP3RD_ADHOC_HOST_PORT`) moves the server to another port pair, for example when another server already uses 27312; others then join `address:port`.
 
-**PPSSPP players** should be able to join a session hosted in Yakumo, since the server speaks the same protocols (not tested yet): in PPSSPP, set the ad hoc server to the host's address and use the relay (*AemuPostoffice*) data mode.
+**Playing with PPSSPP** requires the same server, TCP packet relay (*AemuPostoffice*) and **Port Offset** for everyone. In Yakumo, open **Network > Port Offset** and enter the value used by the PPSSPP players (usually **10000**). Alternatively, everyone can use **0**, the Yakumo default. Leave and rejoin the hall after changing it. This shifts only game traffic inside the relay. Keep the existing server address, TCP ports and LAN discovery settings. A live session with PPSSPP still needs verification.
 
 **A server without the game.** `Yakumo --adhoc-server [port]` runs the same server alone in a terminal, announced on the local network, and prints the addresses to join; Ctrl+C stops it. It needs neither game data nor a window.
 
@@ -959,7 +960,7 @@ A server has two parts, both over TCP: the matchmaking service on port **27312**
 4. Optionally set a **Nickname**; otherwise the other players see your hunter name.
 5. Close the menu. In the village, go up the stairs to the gathering hall entrance and choose **Online Guild Hall** (✕), then a hall. Everyone who picks the same hall number on the same server meets there.
 
-Server and nickname changes apply the next time the game goes on line: leave the hall and enter it again. Turning ad hoc play off while in a hall takes you out of it, as if the connection dropped. The address other players know you by (`network.mac` in `settings.ini`) is made up once and kept.
+Server, port offset and nickname changes apply the next time the game goes online. Leave the hall and enter it again. Turning ad hoc play off while in a hall takes you out of it, as if the connection dropped. The address other players know you by (`network.mac` in `settings.ini`) is made up once and kept.
 
 Everyone in a hall must play the same game: this release and the PSP's *Monster Hunter Portable 3rd* (`ULJM-05800`) are the same game on the server, so players of the PSP version on PPSSPP can join.
 

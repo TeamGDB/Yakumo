@@ -164,6 +164,7 @@ struct Settings {
     // Network (ad hoc play through a PSP ad hoc server)
     bool adhoc{};                          // wireless switch on: the game may go on line
     std::string adhoc_server;              // host or host:port of the server; empty: none
+    std::uint16_t adhoc_port_offset{};     // multiplayer game ports, independent of the server address
     std::string adhoc_nickname;            // shown to other players; empty: the hunter name
     std::string adhoc_mac;                 // this player's virtual MAC, made up on first use
     std::vector<std::string> adhoc_recent; // sessions joined lately, the latest first
@@ -269,6 +270,7 @@ void controls_edited(Settings &settings);
 // A file from before settings.version 2 has its text.crisp dropped, since
 // those versions wrote it whether or not the player chose it (kVersion).
 using Entries = std::map<std::string, std::string>;
+[[nodiscard]] bool parse_port_offset(const std::string &text, std::uint16_t &offset);
 [[nodiscard]] Settings from_entries(const Entries &entries);
 [[nodiscard]] Entries to_entries(const Settings &settings);
 

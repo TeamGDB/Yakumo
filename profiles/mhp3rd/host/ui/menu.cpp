@@ -1422,6 +1422,16 @@ void Menu::network() {
         settings::save();
         adhoc_apply_settings();
     }
+    std::string offset = std::to_string(s.adhoc_port_offset);
+    if (text_row(
+            "port_offset", "Port Offset", offset, 5u, false, [](char32_t c) { return c >= '0' && c <= '9'; },
+            options_for("network.port_offset",
+                "Use the same value as other players (0 to 60000). Yakumo defaults to 0 and PPSSPP to 10000. "
+                "Leave and rejoin the hall to apply. The server address stays the same.")) &&
+        settings::parse_port_offset(offset, s.adhoc_port_offset)) {
+        settings::save();
+        adhoc_apply_settings();
+    }
     if (text_row("nickname", "Nickname", s.adhoc_nickname, 32u, true, printable_ascii,
             options_for("network.nickname",
                 "The name other players and the server see. Empty: the hunter name. "
@@ -1527,6 +1537,7 @@ void Menu::network() {
         };
         restore("network.adhoc", s.adhoc, defaults.adhoc);
         restore("network.server", s.adhoc_server, defaults.adhoc_server);
+        restore("network.port_offset", s.adhoc_port_offset, defaults.adhoc_port_offset);
         restore("network.nickname", s.adhoc_nickname, defaults.adhoc_nickname);
         settings::save();
         adhoc_apply_settings();

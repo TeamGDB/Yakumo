@@ -243,6 +243,7 @@ void start_client() {
     identity.nickname = nickname();
     identity.mac = own_mac();
     identity.product = state().product;
+    identity.port_offset = s.adhoc_port_offset;
     Client::get().start(identity);
 }
 
