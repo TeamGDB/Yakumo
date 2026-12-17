@@ -10,6 +10,7 @@
 #include "kernel/fast_forward.hpp"
 
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -278,6 +279,16 @@ std::optional<std::string> prepare_controls_edit(Settings &settings);
 // keeps it.
 void controls_edited(Settings &settings);
 
+// Both the network menu and settings.ini keep the previous offset on invalid input.
+[[nodiscard]] inline bool parse_port_offset(const std::string &text, std::uint16_t &offset) {
+    std::uint16_t value{};
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || value > 60000u) return false;
+    offset = value;
+    return true;
+}
+
 // settings.ini's keys and values, read over defaults() without the
 // environment, and written back; for the tests. Controls written by earlier
 // versions, which had keyboard bindings and a trigger profile but no
@@ -286,7 +297,6 @@ void controls_edited(Settings &settings);
 // A file from before settings.version 2 has its text.crisp dropped, since
 // those versions wrote it whether or not the player chose it (kVersion).
 using Entries = std::map<std::string, std::string>;
-[[nodiscard]] bool parse_port_offset(const std::string &text, std::uint16_t &offset);
 [[nodiscard]] Settings from_entries(const Entries &entries);
 [[nodiscard]] Entries to_entries(const Settings &settings);
 
