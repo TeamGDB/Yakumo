@@ -5517,6 +5517,41 @@ void footer_readability_contracts(gpu::VulkanRenderer &renderer, const std::file
     SDL_PushEvent(&key);
     renderer.pump_events();
     layer.set_interactive(true);
+    const auto startup_hint_width = [&] {
+        float width = 0.f;
+        for (int i = 0; i < 3; ++i) {
+            layer.begin_frame();
+            ImGui::Begin("##startup-hint-size", nullptr,
+                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
+            ui::hints({{ui::Control::Menu, "Settings and pause"}});
+            if (i == 2) {
+                width = ImGui::GetCurrentWindow()->InnerRect.GetWidth() - 2.f * ImGui::GetStyle().WindowPadding.x;
+                const float shortcut =
+                    ImGui::CalcTextSize(layer.input_device() == ui::InputDevice::Gamepad ? "L3R3" : "Esc").x;
+                expect(width >= shortcut + ImGui::CalcTextSize("Settings and pause").x,
+                    "the floating hint fits the complete shortcut and label after auto-sizing");
+            }
+            ImGui::End();
+            layer.end_frame();
+            renderer.present_ui(false);
+        }
+        return width;
+    };
+    const float keyboard_width = startup_hint_width();
+    SDL_Event pad{};
+    pad.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
+    pad.gaxis.axis = SDL_GAMEPAD_AXIS_LEFTX;
+    pad.gaxis.value = 20000;
+    SDL_PushEvent(&pad);
+    renderer.pump_events();
+    expect(startup_hint_width() > keyboard_width, "the floating hint grows to fit both gamepad key caps");
+    key.type = SDL_EVENT_KEY_DOWN;
+    key.key.down = true;
+    SDL_PushEvent(&key);
+    key.type = SDL_EVENT_KEY_UP;
+    key.key.down = false;
+    SDL_PushEvent(&key);
+    renderer.pump_events();
     const std::string description =
         "This public description is deliberately long. It explains a setting, its limits and what happens when "
         "it changes. The footer must wrap it at a readable size and keep every word accessible without covering "

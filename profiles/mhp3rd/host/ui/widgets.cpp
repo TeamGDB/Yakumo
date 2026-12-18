@@ -1106,6 +1106,7 @@ void hints(std::initializer_list<Hint> list) {
         if (paint) draw->AddText({x + px(2.f), at.y}, colors::kTextDim, hint.text);
         return x + px(2.f) + ImGui::CalcTextSize(hint.text).x - at.x;
     };
+    float row_extent = 0.f;
     for (const Hint &hint : list) {
         const bool pad_only = hint.control == Control::Toggle || hint.control == Control::Shift ||
             hint.control == Control::Space || hint.control == Control::Symbols || hint.control == Control::Reset;
@@ -1116,6 +1117,7 @@ void hints(std::initializer_list<Hint> list) {
             at.y += font() * 1.5f;
         }
         group(hint, at, true);
+        row_extent = std::max(row_extent, at.x - start.x + width);
         at.x += width + px(26.f);
     }
     const float height = at.y - start.y + font() * 1.2f;
@@ -1124,7 +1126,7 @@ void hints(std::initializer_list<Hint> list) {
     window->StateStorage.SetFloat(ImHashStr("hint_width", 0, window->ID), available);
     window->StateStorage.SetFloat(ImHashStr("hint_font", 0, window->ID), font());
     window->StateStorage.SetInt(ImHashStr("hint_device", 0, window->ID), static_cast<int>(Layer::get().input_device()));
-    ImGui::Dummy({available, height});
+    ImGui::Dummy({row_extent, height});
 }
 
 } // namespace mhp3rd::ui
