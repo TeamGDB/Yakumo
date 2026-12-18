@@ -157,6 +157,48 @@ void test_posture() {
     ram.store32(actor, vt);
     ram.store32(vt + 0xA8u, 0x088A58DCu);
     ram.store32(actor + 0x27Cu, 1u);
+    // The local quest actor has its own weapon even if the character slot
+    // cannot be read. Its first byte is not the equipment box's used flag.
+    ram.store32(0x088A6DD0u, 0xAE020488u);
+    ram.store32(0x088A6DE0u, 0xA2020062u);
+    ram.store32(0x09FF53B0u, 0x09500000u);
+    ram.store16(kCharacter, 0u);
+    ram.store16(actor + 0x48Au, 7u);
+    for (unsigned kind = 5; kind <= 17; ++kind) {
+        ram.store8(actor + 0x489u, static_cast<std::uint8_t>(kind));
+        ram.store8(actor + 0x62u, static_cast<std::uint8_t>(kind - 5u));
+        weapon::refresh(ram);
+        if (kind == 10u) {
+            check(!weapon::current(), "unused weapon class is rejected on the actor too");
+        } else {
+            check(weapon::current() == weapon::Equipped{static_cast<weapon::Type>(kind), 7u} &&
+                    weapon::current_posture() == P::Sheathed,
+                "a verified local actor supplies the weapon and posture without character data");
+        }
+    }
+    ram.store8(actor + 0x62u, 7u);
+    check(!weapon::read(ram), "mismatched animation and weapon classes are not a valid fallback");
+    ram.store8(actor + 0x489u, 12u);
+    ram.store16(actor + 0x48Au, 0u);
+    check(!weapon::read(ram), "empty actor weapon cannot enable gestures");
+    ram.store16(actor + 0x48Au, 7u);
+    ram.store16(actor + 0x60u, 1u);
+    check(!weapon::read(ram), "a remote hunter never supplies the fallback weapon");
+    ram.store16(actor + 0x60u, 0u);
+    ram.store32(0x088A6DE0u, 0u);
+    check(!weapon::read(ram), "unexpected actor initialization code prevents fallback");
+    ram.store32(0x088A6DE0u, 0xA2020062u);
+    ram.store8(0x09500004u, 1u);
+    check(!weapon::read(ram), "an open quest interface does not adopt a stale actor");
+    ram.store8(0x09500004u, 0u);
+    ram.store32(0x0A05E600u, 0u);
+    weapon::refresh(ram);
+    check(!weapon::current() && weapon::current_posture() == P::Unknown, "leaving the quest drops the fallback");
+    ram.store32(0x0A05E600u, 0x336F574Du);
+    equip(ram, 5u, 3u);
+    check(weapon::read(ram) == weapon::Equipped{weapon::Type::GreatSword, 3u},
+        "the regular equipped record takes precedence");
+    equip(ram, 12u, 1u);
     check(weapon::read_posture(ram) == P::Sheathed, "local quest hunter starts sheathed");
     ram.store32(actor + 0x27Cu, 9u);
     check(weapon::read_posture(ram) == P::Drawn, "draw flag is read independently of animation counters");

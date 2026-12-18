@@ -78,10 +78,14 @@ presents do not trigger additional guest-memory polls. `weapon::current()` retur
 a value for consumers on that same game thread. It reports changes in class, ID
 or availability, including removal of a previously available weapon.
 
-All twelve weapon classes use equipment-record kinds, not actor animation
-indices. No loaded character, an unmapped/truncated record, an unused entry, an
-unknown kind or ID zero gives no identity. Consumers must handle that state
-rather than select a weapon by default. The equipment identity does not identify
+All twelve weapon classes use equipment-record kinds. If the character record
+is unavailable during active quest gameplay, the validated local hunter can
+supply a second copy. The initializer at `0x088A6DD0` copies the weapon word
+to actor `+0x488`. Its first byte can be zero on a valid weapon. The fallback
+requires a recognized kind at `+0x489`, a nonzero ID at `+0x48A` and a matching
+class index (kind minus five) at `+0x62`. It checks the initialization code
+and ignores this copy while an interface is open. If both sources fail,
+consumers receive no identity. The equipment identity does not identify
 the current attack, a Smithy preview or a cosmetic model;
 it does not modify equipment, stats, saves or settings. It provides the shared
 identity for adaptive controls and future weapon appearance overrides. The
@@ -96,7 +100,7 @@ These synthetic contracts do not replace an in-game equipment-change test.
 
 `weapon::read_posture(ram)` and `current_posture()` expose `Unknown`, `Sheathed`
 and `Drawn` independently of equipment identity. The snapshot refreshes at the
-same original-game flip. Outside a validated quest task, with no character,
+same original-game flip. Outside a validated quest task, with no valid weapon,
 invalid pointers, an unexpected executable or ambiguous local actors, it is
 `Unknown`; an old actor address is never cached across scenes.
 

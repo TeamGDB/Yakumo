@@ -50,8 +50,8 @@ struct LongSwordActions {
 [[nodiscard]] std::optional<LongSwordActions> read_actions(const Ram &ram);
 [[nodiscard]] std::optional<LongSwordActions> current_actions();
 
-// No character, empty equipment or an unrecognized kind gives no identity.
-// This reads only the equipped record; it does not scan inventory or models.
+// Prefer the equipped record. During quest gameplay a verified local actor
+// can supply a missing record. Never scan inventory or infer from models.
 [[nodiscard]] std::optional<Equipped> read(const Ram &ram);
 
 // Called once at each original game flip, before input/menu processing.

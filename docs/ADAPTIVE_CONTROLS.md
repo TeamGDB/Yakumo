@@ -23,9 +23,11 @@ Positions stay relative to the safe area. The user can independently edit Quest,
 Village and Interface layouts. Floating/fixed movement, the on-screen D-pad
 switch and existing HUD placement are deliberate Yakumo features.
 
-The context reader uses observed guest task/menu state, and weapon identity uses
-the actual equipped record. A separate validated local quest actor supplies
-sheathed/drawn posture. A validated Long Sword transition reader now supplies main-selector follow-ups
+The context reader uses observed guest task/menu state. Weapon identity uses
+the equipped record, with a [local quest actor fallback](EQUIPMENT_MODS.md)
+when the character record is unavailable. The same actor supplies sheathed/drawn
+posture. If neither source is valid, ordinary Triangle and R remain available.
+A validated Long Sword transition reader now supplies main-selector follow-ups
 and their input-buffer windows. Other weapon combo state, nearby interaction
 prompts and Demon mode remain unverified. Quest rewards and post-Abandon save
 prompts are recognized by a separately validated result overlay, since their
