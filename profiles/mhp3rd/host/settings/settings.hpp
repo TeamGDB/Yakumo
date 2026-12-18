@@ -38,6 +38,8 @@ enum class PerfDisplay { Off, Overlay, OverlayAndLog, Log, Compact, CompactAndLo
 enum class MonsterHp { Off, Large, All };
 // How the game's 2D textures are drawn at a high internal resolution
 // (gpu/ui_textures.hpp): as they are, sharp bilinear, or doubled with MMPX.
+enum class ShadowQuality { Default, Low, Medium, High, Ultra };
+enum class ColorPreset { Default, Protan, Deutan, Tritan, CustomRGB };
 enum class UiTextures { Off, Sharp, Mmpx };
 enum class RightStick { Camera, DPad, Off };
 // The on-screen controls' layout: the PSP's buttons (touch_controls.hpp), or
@@ -82,6 +84,16 @@ struct Settings {
     // Draw the game's glyph atlas again at the internal resolution. Off by
     // default on every platform since settings.version 2 (#210, #212).
     bool crisp_text{};
+    bool color_correction{};
+    ColorPreset color_preset{ColorPreset::Default};
+    std::uint32_t color_strength{75}, red_gain{100}, green_gain{100}, blue_gain{100};
+    std::uint32_t brightness{100}, contrast{100}, saturation{100}, color_temperature{100};
+    std::uint32_t anisotropy{1};
+    bool fxaa{};
+    bool contact_shadows{};
+    ShadowQuality shadows{ShadowQuality::Default};
+    std::uint32_t soft_shadows{};
+    std::uint32_t shadow_opacity{100};
     UiTextures ui_textures{UiTextures::Off};
     // The language of the game's own text, applied over it from the
     // translations folder: "original" keeps the disc's own text, whatever

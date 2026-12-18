@@ -557,6 +557,61 @@ int main() {
     test_desktop_is_the_declared_defaults();
     test_android();
     test_this_build();
+    for (const auto *name : {"default", "low", "medium", "high", "ultra"}) {
+        const auto selected = from_entries({{"video.shadows", name}});
+        check(to_entries(selected).at("video.shadows") == name, "shadow quality survives serialization");
+    }
+    check(from_entries({}).shadows == ShadowQuality::Default &&
+            from_entries({{"video.shadows", "unknown"}}).shadows == ShadowQuality::Default &&
+            defaults_for(Platform::Android).shadows == ShadowQuality::Default,
+        "old files, invalid values and phones use original shadows");
+    check(!from_entries({}).soft_shadows && !from_entries({{"video.soft_shadows", "bad"}}).soft_shadows &&
+            from_entries({{"video.soft_shadows", "1"}}).soft_shadows &&
+            to_entries(from_entries({{"video.soft_shadows", "1"}})).at("video.soft_shadows") == "1",
+        "soft edges default off and round trip independently of quality");
+    for (const auto *level : {"0", "1", "2", "3"})
+        check(to_entries(from_entries({{"video.soft_shadows", level}})).at("video.soft_shadows") == level,
+            "all four edge filter levels round trip");
+    check(from_entries({{"video.soft_shadows", "true"}}).soft_shadows == 1 &&
+            from_entries({{"video.soft_shadows", "4"}}).soft_shadows == 0,
+        "legacy toggles use the original filter and unsupported values default off");
+    check(from_entries({}).shadow_opacity == 100 &&
+            from_entries({{"video.shadow_opacity", "bad"}}).shadow_opacity == 100 &&
+            from_entries({{"video.shadow_opacity", "120"}}).shadow_opacity == 100 &&
+            from_entries({{"video.shadow_opacity", "0"}}).shadow_opacity == 0 &&
+            to_entries(from_entries({{"video.shadow_opacity", "65"}})).at("video.shadow_opacity") == "65",
+        "shadow opacity defaults to the original strength and stays in range");
+    const auto graphics = from_entries({});
+    check(!graphics.fxaa && !graphics.color_correction && !graphics.contact_shadows && graphics.anisotropy == 1 &&
+            graphics.brightness == 100 && graphics.contrast == 100 && graphics.saturation == 100 &&
+            graphics.color_temperature == 100 && graphics.color_preset == ColorPreset::Default &&
+            graphics.color_strength == 75 && graphics.red_gain == 100 && graphics.green_gain == 100 &&
+            graphics.blue_gain == 100,
+        "scene enhancements default to the original picture");
+    for (const auto *preset : {"default", "protan", "deutan", "tritan", "rgb"}) {
+        const auto entries = to_entries(from_entries({{"video.color_preset", preset}, {"video.color_strength", "35"},
+            {"video.red_gain", "0"}, {"video.green_gain", "110"}, {"video.blue_gain", "200"}}));
+        check(entries.at("video.color_preset") == preset && entries.at("video.color_strength") == "35" &&
+                entries.at("video.red_gain") == "0" && entries.at("video.green_gain") == "110" &&
+                entries.at("video.blue_gain") == "200",
+            "color preset and independent channel gains survive reload even when disabled");
+    }
+    const auto invalid_color = from_entries({{"video.color_preset", "unknown"}, {"video.color_strength", "101"},
+        {"video.red_gain", "-1"}, {"video.green_gain", "201"}, {"video.blue_gain", "invalid"}});
+    check(invalid_color.color_preset == ColorPreset::Default && invalid_color.color_strength == 100 &&
+            invalid_color.red_gain == 100 && invalid_color.green_gain == 200 && invalid_color.blue_gain == 100,
+        "invalid color settings fall back or clamp to the slider range");
+    for (const auto *level : {"1", "2", "4", "8", "16"})
+        check(to_entries(from_entries({{"video.anisotropy", level}})).at("video.anisotropy") == level,
+            "anisotropy level round trips");
+    const auto custom = from_entries({{"video.anisotropy", "3"}, {"video.fxaa", "on"}, {"video.color_correction", "1"},
+        {"video.brightness", "35"}, {"video.contrast", "200"}, {"video.saturation", "0"},
+        {"video.color_temperature", "110"}, {"video.contact_shadows", "true"}});
+    const auto restored = from_entries(to_entries(custom));
+    check(restored.fxaa && restored.color_correction && restored.contact_shadows && restored.anisotropy == 1 &&
+            restored.brightness == 50 && restored.contrast == 150 && restored.saturation == 0 &&
+            restored.color_temperature == 110,
+        "scene settings survive reload and reject unsupported filtering");
     test_translation_language();
     test_control_presets();
     test_controls_from_the_previous_version();

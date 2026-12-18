@@ -480,6 +480,269 @@ void keyboard_contracts(gpu::VulkanRenderer &renderer) {
     layer.set_interactive(false);
 }
 
+// A top-down camera sees a white caster over a white clearing. The guest decal
+// samples transparent texels, so any dark pixel comes from the projected mesh.
+void actor_shadow_pixel_contracts(gpu::VulkanRenderer &renderer) {
+    renderer.set_internal_scale(1);
+    renderer.set_frame_rate(settings::FrameRate::Fps30);
+    renderer.set_frame_rate_auto(false);
+    psprecomp::GuestMemory memory;
+    gpu::DrawCall clear{};
+    clear.through = clear.clear_mode = clear.has_vertex_color = true;
+    clear.clear_flags = 7u;
+    clear.primitive = gpu::PrimitiveType::Sprites;
+    clear.target.color_address = 0x04000000u;
+    clear.target.color_format = 3u;
+    clear.target.depth_address = 0x04088000u;
+    clear.vertices.resize(2);
+    clear.vertices[1].position = {480, 272, 65535, 1};
+
+    gpu::DrawCall actor{};
+    actor.target = clear.target;
+    actor.world[0] = actor.world[5] = actor.world[10] = actor.world[15] = 1;
+    actor.view[0] = actor.view[6] = actor.view[9] = actor.view[15] = 1;
+    actor.view[14] = -100;
+    actor.projection[0] = actor.projection[5] = 2;
+    actor.projection[10] = actor.projection[11] = -1;
+    actor.projection[14] = -1;
+    actor.viewport.x_scale = actor.viewport.x_offset = 240;
+    actor.viewport.y_scale = -136;
+    actor.viewport.y_offset = 136;
+    actor.depth.test_enabled = true;
+    actor.depth.function = 1; // always
+    actor.primitive = gpu::PrimitiveType::Triangles;
+    actor.vertex_type = 1u << 9u;
+    actor.vertices.resize(3);
+    actor.vertices[0].position = {-20, 10, -20, 1};
+    actor.vertices[1].position = {20, 10, -20, 1};
+    actor.vertices[2].position = {-20, 10, 20, 1};
+
+    auto decal = actor;
+    decal.primitive = gpu::PrimitiveType::TriangleStrip;
+    decal.vertex_type = 0x122;
+    decal.primitive_count = 4;
+    decal.material_color = 0xcc000000;
+    decal.blend = {true, 2, 3, 0};
+    decal.depth.write_enabled = false;
+    decal.texture.enabled = decal.texture.alpha_from_texture = true;
+    decal.texture.address = 0x08070000;
+    decal.texture.width = decal.texture.height = decal.texture.buffer_width = 64;
+    decal.texture.format = gpu::TextureFormat::Rgba8888;
+    decal.vertices.resize(4);
+    for (unsigned i = 0; i < 4; ++i) decal.vertices[i].position = {float(i % 2) * 20, 0, float(i / 2) * 20, 1};
+
+    auto &s = settings::current();
+    const auto previous = s.shadows;
+    const auto previous_soft = s.soft_shadows;
+    const auto previous_opacity = s.shadow_opacity;
+    s.shadow_opacity = 100;
+    const auto capture = [&](settings::ShadowQuality quality, unsigned soft, const gpu::DrawCall *floor = nullptr) {
+        s.shadows = quality;
+        s.soft_shadows = soft;
+        renderer.begin_frame();
+        renderer.begin_display_list();
+        renderer.submit(clear, memory);
+        if (floor) renderer.submit(*floor, memory);
+        renderer.submit(actor, memory);
+        renderer.submit(decal, memory);
+        std::vector<std::uint8_t> pixels;
+        std::uint32_t width{}, height{};
+        expect(renderer.present(clear.target.color_address) && renderer.read_frame(pixels, width, height) &&
+                width == 480 && height == 272,
+            "shadow contract reads the native render target");
+        std::array<unsigned, 256> histogram{};
+        for (size_t i = 0; i < pixels.size(); i += 4) ++histogram[pixels[i]];
+        return histogram;
+    };
+    const auto original = capture(settings::ShadowQuality::Default, false);
+    const auto sharp = capture(settings::ShadowQuality::Low, false);
+    const auto soft = capture(settings::ShadowQuality::Low, true);
+    expect(original[255] == 480 * 272 && original == capture(settings::ShadowQuality::Default, true),
+        "default and restored default keep the transparent game decal");
+    expect(sharp[153] > 1000 && soft[153] > 1000, "hard and soft shadows render the dense silhouette interior");
+    unsigned hard_ramp = 0, soft_ramp = 0;
+    for (unsigned shade = 160; shade <= 245; ++shade) {
+        hard_ramp += sharp[shade];
+        soft_ramp += soft[shade];
+    }
+    expect(hard_ramp == 0 && soft_ramp > 100, "only soft edges produce a gradual opacity ramp");
+
+    s.shadow_opacity = 50;
+    const auto half = capture(settings::ShadowQuality::Ultra, 0);
+    expect(half[204] > 1000 && half[153] == 0, "half opacity halves the Ultra shadow darkening");
+    s.shadow_opacity = 0;
+    expect(capture(settings::ShadowQuality::High, 3) == original, "zero opacity suppresses the projected shadow");
+    s.shadow_opacity = 100;
+    unsigned previous_ramp = soft_ramp;
+    for (unsigned level : {2u, 3u}) {
+        const auto blurred = capture(settings::ShadowQuality::Low, level);
+        unsigned ramp = 0;
+        for (unsigned shade = 160; shade <= 245; ++shade) ramp += blurred[shade];
+        expect(ramp > previous_ramp && blurred[153] > 0, "wider filters grow the ramp and keep an opaque core");
+        previous_ramp = ramp;
+    }
+
+    // A moved screen-space sprite stays white over a darkened scene. Check
+    // both positions and the no-HUD path, with and without FXAA.
+    const auto before_effects = s;
+    s.shadows = settings::ShadowQuality::Default;
+    s.color_correction = true;
+    s.brightness = 50;
+    s.saturation = s.contrast = s.color_temperature = 100;
+    for (int x : {16, 368, -1}) {
+        s.fxaa = x != 16;
+        renderer.begin_frame();
+        renderer.begin_display_list();
+        renderer.submit(clear, memory);
+        renderer.submit(actor, memory);
+        if (x >= 0) {
+            auto sprite = clear;
+            sprite.clear_mode = false;
+            sprite.clear_flags = 0;
+            sprite.vertices[0].position = {float(x), 20, 0, 1};
+            sprite.vertices[1].position = {float(x + 32), 52, 0, 1};
+            renderer.submit(sprite, memory);
+        }
+        std::vector<std::uint8_t> pixels;
+        std::uint32_t width{}, height{};
+        const bool ok = renderer.present(clear.target.color_address) && renderer.read_frame(pixels, width, height) &&
+            width == 480 && height == 272 && pixels.size() == 480 * 272 * 4;
+        expect(ok && std::abs(int(pixels[(32 * 480 + 120) * 4]) - 128) <= 1,
+            "brightness is applied once to the world with or without a HUD");
+        if (x >= 0)
+            expect(
+                ok && pixels[(32 * 480 + x + 12) * 4] == 255, "screen-space sprites retain their color after a move");
+    }
+    // Presets act on the finished game image, including a moved HUD sprite.
+    // Re-read the same frame to exercise pause and changes without a new draw.
+    s.brightness = 100;
+    s.fxaa = false;
+    renderer.begin_frame();
+    renderer.begin_display_list();
+    renderer.submit(clear, memory);
+    renderer.submit(actor, memory);
+    auto patch = clear;
+    patch.clear_mode = false;
+    patch.clear_flags = 0;
+    int left = 300;
+    for (auto color : {0xff0000ffu, 0xff00ff00u, 0xffff0000u, 0xff808080u}) {
+        patch.vertices[0].position = {float(left), 20, 0, 1};
+        patch.vertices[1].position = {float(left + 32), 52, 0, 1};
+        for (auto &vertex : patch.vertices) vertex.color = color;
+        renderer.submit(patch, memory);
+        left += 40;
+    }
+    expect(renderer.present(clear.target.color_address), "present a synthetic HUD for color assist");
+    using Preset = settings::ColorPreset;
+    const auto sample = [&](Preset preset, int x, int channel) {
+        s.color_preset = preset;
+        std::vector<std::uint8_t> pixels;
+        std::uint32_t width{}, height{};
+        if (!renderer.read_frame(pixels, width, height) || width != 480 || height != 272) return -1;
+        return int(pixels[(32 * width + x) * 4 + channel]);
+    };
+    s.color_strength = 100;
+    expect(sample(Preset::Protan, 316, 2) == 255 && sample(Preset::Deutan, 356, 2) == 255 &&
+            sample(Preset::Tritan, 396, 0) == 255,
+        "color assist adds a contrasting channel to red, green or blue HUD markers");
+    for (auto mode : {Preset::Protan, Preset::Deutan, Preset::Tritan})
+        expect(sample(mode, 436, 0) == 128 && sample(mode, 436, 2) == 128, "assist preserves gray");
+    s.color_strength = 50;
+    expect(std::abs(sample(Preset::Protan, 316, 2) - 128) <= 1, "preset strength blends with the original");
+    s.color_strength = 0;
+    expect(sample(Preset::Protan, 316, 2) == 0 && sample(Preset::Tritan, 396, 0) == 0 &&
+            sample(Preset::CustomRGB, 436, 0) == 128,
+        "zero strength and neutral RGB preserve the original");
+    s.red_gain = 50;
+    s.green_gain = 0;
+    s.blue_gain = 200;
+    expect(sample(Preset::CustomRGB, 436, 0) == 64 && sample(Preset::CustomRGB, 436, 1) == 0 &&
+            sample(Preset::CustomRGB, 436, 2) == 255 && std::abs(sample(Preset::CustomRGB, 120, 0) - 128) <= 1,
+        "RGB affects the scene and HUD once per presentation without compounding");
+    s.color_correction = false;
+    expect(sample(Preset::CustomRGB, 436, 0) == 128, "turning off correction restores the unmodified frame");
+    s = before_effects;
+
+    // Draw an opaque inclined floor with a flat original foot sprite. A shadow
+    // left at foot height intersects the floor and loses the uphill half.
+    auto floor = actor;
+    floor.vertex_type = 0x11a;
+    floor.texture.enabled = true;
+    floor.texture.address = 0x08078000;
+    floor.texture.width = floor.texture.height = floor.texture.buffer_width = 1;
+    floor.texture.format = gpu::TextureFormat::Rgba8888;
+    memory.store32(floor.texture.address, 0xffffffffu);
+    floor.vertices[0].position = {-90, -47, -80, 1};
+    floor.vertices[1].position = {90, 43, -80, 1};
+    floor.vertices[2].position = {0, -2, 90, 1};
+    actor.depth.function = 0; // keep the test caster out of the color and depth images
+    decal.depth.function = 5; // less or equal, as in the game's actor decals
+    for (auto &v : decal.vertices) v.position[1] = 0.5f * v.position[0];
+    const auto expected = capture(settings::ShadowQuality::Low, false, &floor);
+    for (auto &v : decal.vertices) v.position[1] = 0;
+    (void)capture(settings::ShadowQuality::Default, false, &floor);
+    (void)capture(settings::ShadowQuality::Low, false, &floor);
+    const auto fitted = capture(settings::ShadowQuality::Low, false, &floor);
+    expect(expected[153] > 1000 && std::abs(int(fitted[153]) - int(expected[153])) < 16,
+        "a flat foot sprite on an incline casts the same visible silhouette as an explicitly sloped decal");
+
+    // A V-shaped trail cuts through both ends of a planar silhouette.
+    // Compare the visible pixels to the same geometry without occlusion.
+    floor.vertices.clear();
+    for (int side : {-1, 1}) {
+        for (auto corner : {0, 1, 2, 2, 1, 3}) {
+            gpu::Vertex v{};
+            const float x = corner & 1 ? 90.f * side : 0.f;
+            v.position = {x, .45f * std::abs(x) - 2.f, corner & 2 ? 90.f : -90.f, 1};
+            floor.vertices.push_back(v);
+        }
+    }
+    floor.primitive_count = static_cast<std::uint32_t>(floor.vertices.size());
+    (void)capture(settings::ShadowQuality::Default, false, &floor);
+    (void)capture(settings::ShadowQuality::Low, false, &floor);
+    const auto folded = capture(settings::ShadowQuality::Low, false, &floor);
+    decal.depth.function = 1;
+    const auto unoccluded = capture(settings::ShadowQuality::Low, false, &floor);
+    expect(unoccluded[153] > 1000 && folded[153] == unoccluded[153],
+        "the terrain fold does not occlude any pixels of the fitted actor shadow");
+
+    // No original decal in water. A degenerate strip identifies the ripple
+    // without coloring the framebuffer, so only the water shadow darkens it.
+    auto ring = decal;
+    ring.primitive_count = 25;
+    ring.vertices.assign(25, gpu::Vertex{});
+    ring.texture.width = ring.texture.buffer_width = 128;
+    ring.material_color = 0x33ffffff;
+    ring.world[13] = 9;
+    auto hud = clear;
+    hud.clear_mode = false;
+    hud.vertices[1].position = {2, 2, 0, 1};
+    const auto water_pixels = [&](bool ripple) {
+        renderer.begin_frame();
+        renderer.begin_display_list();
+        renderer.submit(clear, memory);
+        renderer.submit(actor, memory);
+        if (ripple) renderer.submit(ring, memory);
+        renderer.submit(hud, memory);
+        std::vector<std::uint8_t> pixels;
+        std::uint32_t width{}, height{};
+        expect(renderer.present(clear.target.color_address) && renderer.read_frame(pixels, width, height),
+            "water shadow is readable after the HUD boundary");
+        unsigned count = 0;
+        for (size_t i = 0; i < pixels.size(); i += 4)
+            if (pixels[i] >= 223 && pixels[i] <= 225) ++count;
+        return count;
+    };
+    s.shadows = settings::ShadowQuality::Default;
+    expect(water_pixels(true) == 0, "default mode keeps water unchanged");
+    s.shadows = settings::ShadowQuality::Low;
+    const auto wet = water_pixels(true);
+    expect(wet > 1000 && wet == water_pixels(false), "a faint shadow remains visible between ripple effects");
+    s.shadows = previous;
+    s.soft_shadows = previous_soft;
+    s.shadow_opacity = previous_opacity;
+}
+
 void opaque_alpha_contracts(gpu::VulkanRenderer &renderer) {
     renderer.set_frame_rate_auto(false);
     renderer.set_frame_rate(settings::FrameRate::Fps30);
@@ -918,6 +1181,36 @@ void primitive_contracts(gpu::VulkanRenderer &renderer) {
         expect((pixel() & 0xffffff) == (depth_accepted[function] ? 0x2255ccu : 0u),
             "depth comparison tests exact ordering against the cleared far plane");
     }
+    // Vendor previews place a transparent screen-space sprite between
+    // the village and the preview camera to reset depth in the panel only.
+    const auto preview_pixel = [&](bool test, bool write, unsigned right) {
+        auto village = draw;
+        village.depth.function = 5; // less or equal
+        auto preview = village;
+        for (auto &v : preview.vertices) {
+            v.position[2] = .5f;
+            v.color = 0xff00ff00;
+        }
+        auto panel = clear;
+        panel.clear_mode = false;
+        panel.clear_flags = 0;
+        panel.depth = {test, write, 1}; // always
+        panel.blend = {true, 2, 3, 0};
+        panel.vertices[1].position[2] = 65534;
+        panel.vertices[1].color = 0;
+        panel.viewport.scissor_x2 = right;
+        renderer.begin_frame();
+        renderer.submit(clear, memory);
+        renderer.submit(village, memory);
+        renderer.submit(panel, memory);
+        renderer.submit(preview, memory);
+        renderer.present(clear.target.color_address);
+        return pixel() & 0xffffffu;
+    };
+    expect(preview_pixel(true, true, 300) == 0x00ff00u, "the preview sprite clears the village depth");
+    expect(preview_pixel(false, true, 300) == 0x2255ccu, "disabled depth testing preserves the village depth");
+    expect(preview_pixel(true, false, 300) == 0x2255ccu, "a read-only sprite preserves the village depth");
+    expect(preview_pixel(true, true, 200) == 0x2255ccu, "the depth reset stays inside the preview scissor");
     // A transparent but accepted near fragment still writes depth; removing
     // an always-passing discard must not expose a farther opaque fragment.
     for (const auto [function, reference] : {std::pair{7u, 0u}, std::pair{5u, 255u}}) {
@@ -1539,6 +1832,14 @@ void held_frame_contracts(gpu::VulkanRenderer &renderer, const std::filesystem::
     renderer.hold_frame(false);
     expect(window_pixel(sandbox / "released-green.bmp") == 0x00ff00,
         "releasing held frame displays the current guest framebuffer");
+    const auto original = settings::current();
+    settings::current().color_correction = true;
+    settings::current().color_preset = settings::ColorPreset::Deutan;
+    settings::current().color_strength = 100;
+    expect(window_pixel(sandbox / "assisted-green.bmp") == 0xffff00, "the presented game image includes color assist");
+    settings::current() = original;
+    expect(window_pixel(sandbox / "unmodified-green.bmp") == 0x00ff00,
+        "switching off color assist restores the guest image without a redraw");
     renderer.upload_frame(0x04110000, magenta.data(), 1, 1, 1);
     expect(renderer.present(0x04110000), "held-frame contract restores original synthetic scene");
     renderer.set_window_scale(1);
@@ -6189,9 +6490,41 @@ void menu_contracts(gpu::VulkanRenderer &renderer, psprecomp::Runtime &runtime, 
     settings::current().sharp_screen = !settings::defaults().sharp_screen;
     settings::current().sharp_textures = !settings::defaults().sharp_textures;
     settings::current().aspect = settings::Aspect::Stretch;
+    settings::current().color_correction = false;
+    settings::current().brightness = 100;
+    settings::current().anisotropy = 1;
+    settings::current().shadows = settings::ShadowQuality::High;
+    settings::current().shadow_opacity = 100;
+    settings::current().contact_shadows = settings::current().fxaa = false;
+    change_video("Color Correction", ImGuiKey_Space);
+    change_video("Color Preset", ImGuiKey_RightArrow);
+    change_video("Preset Strength", ImGuiKey_LeftArrow);
+    expect(
+        settings::current().color_preset == settings::ColorPreset::Protan && settings::current().color_strength == 70,
+        "color assist exposes a strength slider");
+    change_video("Color Preset", ImGuiKey_LeftArrow);
+    change_video("Color Preset", ImGuiKey_LeftArrow);
+    change_video("Red", ImGuiKey_LeftArrow);
+    change_video("Green", ImGuiKey_RightArrow);
+    change_video("Blue", ImGuiKey_LeftArrow);
+    expect(settings::current().color_preset == settings::ColorPreset::CustomRGB && settings::current().red_gain == 95 &&
+            settings::current().green_gain == 105 && settings::current().blue_gain == 95,
+        "custom RGB exposes independent gains");
+    change_video("Brightness", ImGuiKey_RightArrow);
+    change_video("Anisotropic Filtering", ImGuiKey_RightArrow);
+    change_video("Contact Shadows", ImGuiKey_Space);
+    change_video("FXAA", ImGuiKey_Space);
+    expect(settings::current().color_correction && settings::current().brightness == 105 &&
+            settings::current().anisotropy == 2 && settings::current().contact_shadows && settings::current().fxaa,
+        "display and graphics options update the active settings");
     change_video("Restore Video Defaults", ImGuiKey_Space);
     const auto &video_defaults = settings::defaults();
     const auto &reset_video = settings::current();
+    expect(!reset_video.color_correction && !reset_video.fxaa && !reset_video.contact_shadows &&
+            reset_video.brightness == 100 && reset_video.anisotropy == 1 &&
+            reset_video.color_preset == settings::ColorPreset::Default && reset_video.color_strength == 75 &&
+            reset_video.red_gain == 100 && reset_video.green_gain == 100 && reset_video.blue_gain == 100,
+        "video reset restores the original scene filters");
     expect(reset_video.internal_scale == video_defaults.internal_scale &&
             reset_video.window_scale == video_defaults.window_scale &&
             reset_video.fullscreen == video_defaults.fullscreen && reset_video.aspect == video_defaults.aspect &&
@@ -7808,6 +8141,12 @@ int run_contracts(int scripts) {
         return 1;
     }
     auto &renderer = *selected;
+    if (scripts == 10) {
+        actor_shadow_pixel_contracts(renderer);
+        renderer.shutdown();
+        std::filesystem::remove_all(sandbox);
+        return failures ? 1 : 0;
+    }
     if (scripts == 9) {
         expect(ui::Layer::get().attach(renderer), "combat mode attaches the real UI backend");
         combat_overlay_contracts(renderer, fixture.runtime, sandbox);
@@ -8500,6 +8839,8 @@ int main(int argc, char **argv) {
                 mode = 8;
             else if (std::string_view(argv[1]) == "--combat-overlay")
                 mode = 9;
+            else if (std::string_view(argv[1]) == "--actor-shadows")
+                mode = 10;
             else {
                 std::cerr << "FAIL: unknown test mode\n";
                 return 2;

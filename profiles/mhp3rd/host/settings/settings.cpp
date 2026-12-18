@@ -137,6 +137,10 @@ const Names<FrameRate> kFrameRates{{{FrameRate::Fps30, "30"}, {FrameRate::Fps45,
     {FrameRate::Fps90, "90"}, {FrameRate::Fps120, "120"}, {FrameRate::Display, "display"}}};
 
 const Names<GpuCompat> kGpuCompats{{{GpuCompat::Auto, "auto"}, {GpuCompat::On, "on"}, {GpuCompat::Off, "off"}}};
+const Names<ShadowQuality> kShadows{{{ShadowQuality::Default, "default"}, {ShadowQuality::Low, "low"},
+    {ShadowQuality::Medium, "medium"}, {ShadowQuality::High, "high"}, {ShadowQuality::Ultra, "ultra"}}};
+const Names<ColorPreset> kColorPresets{{{ColorPreset::Default, "default"}, {ColorPreset::Protan, "protan"},
+    {ColorPreset::Deutan, "deutan"}, {ColorPreset::Tritan, "tritan"}, {ColorPreset::CustomRGB, "rgb"}}};
 const Names<UiTextures> kUiTextures{
     {{UiTextures::Off, "off"}, {UiTextures::Sharp, "sharp"}, {UiTextures::Mmpx, "mmpx"}}};
 
@@ -210,6 +214,14 @@ Field hud_field(const char *key, std::function<float &(Settings &)> member, std:
         key, [](Settings &s) -> float & { return s.hud.member; }, [](const Settings &s) { return s.hud.member; },      \
         minimum, maximum)
 
+Field color_field(const char *key, std::uint32_t Settings::*member, std::uint32_t low, std::uint32_t high) {
+    return {key, nullptr,
+        [=](Settings &s, const std::string &t) {
+            return !t.empty() && t.front() != '-' && parse_uint(t, low, high, s.*member);
+        },
+        [member](const Settings &s) { return std::to_string(s.*member); }, nullptr};
+}
+
 const std::vector<Field> &fields() {
     static const std::vector<Field> table = {
         {"video.internal_scale", "MHP3RD_INTERNAL_SCALE",
@@ -241,6 +253,49 @@ const std::vector<Field> &fields() {
             [](const Settings &s) { return std::string(s.aspect == Aspect::Stretch ? "0" : "1"); }, nullptr},
         {"video.aspect", nullptr, [](Settings &s, const std::string &t) { return kAspects.parse(t, s.aspect); },
             [](const Settings &s) { return kAspects.format(s.aspect); }, nullptr},
+        BOOL_FIELD("video.color_correction", color_correction),
+        {"video.color_preset", nullptr,
+            [](Settings &s, const std::string &t) { return kColorPresets.parse(t, s.color_preset); },
+            [](const Settings &s) { return kColorPresets.format(s.color_preset); }, nullptr},
+        color_field("video.color_strength", &Settings::color_strength, 0, 100),
+        color_field("video.red_gain", &Settings::red_gain, 0, 200),
+        color_field("video.green_gain", &Settings::green_gain, 0, 200),
+        color_field("video.blue_gain", &Settings::blue_gain, 0, 200),
+        color_field("video.brightness", &Settings::brightness, 50, 150),
+        color_field("video.contrast", &Settings::contrast, 50, 150),
+        color_field("video.saturation", &Settings::saturation, 0, 200),
+        color_field("video.color_temperature", &Settings::color_temperature, 50, 150),
+        {"video.anisotropy", nullptr,
+            [](Settings &s, const std::string &t) {
+                if (t != "1" && t != "2" && t != "4" && t != "8" && t != "16") return false;
+                return parse_uint(t, 1, 16, s.anisotropy);
+            },
+            [](const Settings &s) { return std::to_string(s.anisotropy); }, nullptr},
+        BOOL_FIELD("video.fxaa", fxaa),
+        BOOL_FIELD("video.contact_shadows", contact_shadows),
+        {"video.shadows", "MHP3RD_SHADOWS",
+            [](Settings &s, const std::string &t) { return kShadows.parse(t, s.shadows); },
+            [](const Settings &s) { return kShadows.format(s.shadows); },
+            [](Settings &s, const char *t) {
+                if (!kShadows.parse(t, s.shadows)) s.shadows = ShadowQuality::Default;
+            }},
+        {"video.soft_shadows", nullptr,
+            [](Settings &s, const std::string &t) {
+                bool on;
+                if (parse_bool(t, on)) {
+                    s.soft_shadows = on ? 1u : 0u;
+                    return true;
+                }
+                if (t != "2" && t != "3") return false;
+                s.soft_shadows = t == "2" ? 2u : 3u;
+                return true;
+            },
+            [](const Settings &s) { return std::to_string(s.soft_shadows); }, nullptr},
+        {"video.shadow_opacity", nullptr,
+            [](Settings &s, const std::string &t) {
+                return !t.empty() && t.front() != '-' && parse_uint(t, 0u, 100u, s.shadow_opacity);
+            },
+            [](const Settings &s) { return std::to_string(s.shadow_opacity); }, nullptr},
         BOOL_FIELD("video.sharp_screen", sharp_screen),
         BOOL_FIELD("video.sharp_textures", sharp_textures),
         {"video.texture_pack", "MHP3RD_TEXTURE_PACK",

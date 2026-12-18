@@ -35,6 +35,15 @@ enum class FrameRate;
 // shown when its code has run.
 namespace mhp3rd::gpu::pacing {
 
+// FIFO may be holding both the visible image and the next image when an
+// interpolated present is due. Request one spare within the surface limits.
+constexpr std::uint32_t image_count(std::uint32_t minimum, std::uint32_t maximum, bool spare) {
+    std::uint32_t desired = spare ? 3u : 2u;
+    if (desired < minimum) desired = minimum;
+    if (maximum && desired > maximum) desired = maximum;
+    return desired;
+}
+
 // Two vblanks of the PSP's display, in microseconds (kernel kVBlankPeriodUs).
 inline constexpr std::int64_t kGameFrameUs = 2 * 16'683;
 

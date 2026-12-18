@@ -1,5 +1,8 @@
 // GE contracts against bounded synthetic display lists and vertex data.
 #include "gpu/ge_state.hpp"
+#include "gpu/actor_shadows.hpp"
+#include "settings/settings.hpp"
+#include <algorithm>
 #include "perf/frame_stats.hpp"
 
 #include <array>
@@ -641,6 +644,553 @@ void matrices_transfer_copy() {
         !find_vram_copy(0x080b0000, source, destination) && find_vram_copy(0x080b0000 + 64 * 64, source, destination),
         "copy history bounded to most recent64");
 }
+void actor_shadow_contracts() {
+    using mhp3rd::settings::ShadowQuality;
+    DrawCall caster{};
+    caster.world[0] = caster.world[5] = caster.world[10] = caster.world[15] = 1;
+    caster.projection[11] = -1;
+    caster.depth.test_enabled = true;
+    caster.vertex_type = 1u << 9;
+    caster.primitive = PrimitiveType::Triangles;
+    caster.vertices.resize(3);
+    caster.vertices[0].position = {0, 10, 0, 1};
+    caster.vertices[1].position = {32, 10, 0, 1};
+    caster.vertices[2].position = {0, 10, 32, 1};
+    auto &light = caster.lighting.lights[0];
+    light.enabled = true;
+    light.diffuse = 0xffffff;
+    light.position = {-1, 1, 0};
+    DrawCall decal = caster;
+    decal.texture.enabled = true;
+    decal.texture.width = decal.texture.height = 64;
+    decal.blend = {true, 2, 3, 0};
+    decal.depth.write_enabled = false;
+    decal.material_color = 0x99000000;
+    decal.vertex_type = 0x122;
+    decal.primitive = PrimitiveType::TriangleStrip;
+    decal.vertices.resize(4);
+    decal.primitive_count = 4;
+    for (unsigned i = 0; i < 4; ++i) decal.vertices[i].position = {float(i % 2) * 20, 0, float(i / 2) * 20, 1};
+    auto ring = decal;
+    ring.texture.width = 128;
+    ring.primitive_count = 25;
+    ring.vertices.resize(25);
+    ring.world[12] = 23;
+    ring.world[13] = 9;
+    ring.material_color = 0x33ffffff;
+    for (bool mask : {false, true}) {
+        ActorShadows stream;
+        for (unsigned frame = 0; frame < 26; ++frame) {
+            stream.begin_frame(ShadowQuality::Medium, 0, 100, true, mask);
+            (void)stream.prepare(caster);
+            if (!frame) {
+                expect(stream.prepare(ring) == &ring && stream.prepare(ring) == &ring, "water ripples are preserved");
+                auto different = caster.target;
+                different.color_address = 1;
+                expect(!stream.next_water_shadow(different), "water shadows ignore other targets");
+            }
+            const auto *out = stream.next_water_shadow(caster.target);
+            expect((out != nullptr) == (frame < 24), "brief gaps in ripples do not blink and stale effects expire");
+            if (out) {
+                expect(!out->vertices.empty() && near(out->vertices.front().position[1], 4.f),
+                    "shallow ripples keep the normal foot clearance");
+                const auto *shape = stream.silhouette(*out);
+                expect(shape && shape->opacity == 31 && shape->soft == 1 && !stream.contact() &&
+                        !out->depth.write_enabled && out->depth.test_enabled && out->blend.enabled,
+                    "water has a softer 30 percent shadow without a second contact patch");
+            }
+            expect(!stream.next_water_shadow(caster.target), "one water shadow per actor");
+        }
+        // A hunter wading across a level riverbed moves between ripples.
+        auto wading = caster;
+        auto deep = ring;
+        wading.world[13] = -22.5f;
+        deep.world[13] = 10.f;
+        for (int frame = 0; frame < 3; ++frame) {
+            stream.begin_frame(ShadowQuality::High, 0, 100, false, mask);
+            wading.world[12] = 10.f * frame;
+            (void)stream.prepare(wading);
+            if (!frame) {
+                (void)stream.prepare(deep);
+                auto splash = deep;
+                splash.world[13] += 3.f;
+                (void)stream.prepare(splash);
+            }
+            const auto *out = stream.next_water_shadow(wading.target);
+            expect(out && out->world[12] == wading.world[12] && !out->vertices.empty() &&
+                    std::all_of(out->vertices.begin(), out->vertices.end(),
+                        [&](const Vertex &v) { return near(out->world[13] + v.position[1], 3.f); }),
+                "the water shadow follows the moving hunter above the depth-writing surface even between rings");
+        }
+        stream.begin_frame(ShadowQuality::Default);
+        for (int n = 0; n < 6; ++n) {
+            stream.begin_frame(ShadowQuality::Low, 3, 100, false, mask);
+            (void)stream.prepare(caster);
+            auto invalid = ring;
+            if (n == 0) invalid.world[12] = 100;
+            if (n == 1) invalid.world[13] = 60;
+            if (n == 2) invalid.material_color = 0xff00ff00;
+            if (n == 3) invalid.vertices[1].position[1] = 2;
+            if (n == 4) invalid.view[2] = 1;
+            if (n == 5) invalid.primitive_count = 24;
+            expect(stream.prepare(invalid) == &invalid && !stream.next_water_shadow(caster.target),
+                "other particles, distant splashes and other cameras are not water under the actor");
+        }
+        auto land = decal;
+        land.material_color = 0xff000000;
+        unsigned last = 0;
+        for (unsigned frame = 0; frame <= 12; ++frame) {
+            stream.begin_frame(ShadowQuality::Low, 3, 50, false, mask);
+            (void)stream.prepare(caster);
+            (void)stream.prepare(ring);
+            const bool wet = frame > 0 && frame <= 6;
+            const auto *out = wet ? stream.next_water_shadow(caster.target) : stream.prepare(land);
+            const auto *shape = out ? stream.silhouette(*out) : nullptr;
+            expect(shape && shape->soft == 3 && (frame == 0 || (wet ? shape->opacity < last : shape->opacity > last)),
+                "shoreline opacity changes smoothly and soft edges stay within bounds");
+            last = shape ? shape->opacity : 0;
+            if (frame == 6) expect(last == 16, "user opacity scales the water shadow");
+            expect(!stream.next_water_shadow(caster.target), "land decals take priority over lingering ripples");
+        }
+        expect(last == 52, "normal strength returns on land");
+        for (bool disabled : {false, true}) {
+            stream.begin_frame(disabled ? ShadowQuality::Default : ShadowQuality::Low, 0, disabled ? 100 : 0);
+            (void)stream.prepare(caster);
+            expect(stream.prepare(ring) == &ring && !stream.next_water_shadow(caster.target),
+                "default quality and zero opacity never add a water shadow");
+        }
+    }
+    // A Palico's two six-vertex strips move with the idle pose even
+    // when the root stays still. The measured offset peaks just below 23.
+    auto paw = decal;
+    paw.primitive_count = 6;
+    paw.vertices.resize(6);
+    for (unsigned i = 0; i < 6; ++i)
+        paw.vertices[i].position = {float(i % 2) * 35.f, 3.5f, (float(i / 2) - 1.f) * 35.f, 1};
+    ActorShadows idle;
+    auto companion = caster;
+    companion.world[12] = 50;
+    for (float x : {0.f, 19.f, 20.f, 23.f, 20.f, 0.f}) {
+        idle.begin_frame(ShadowQuality::High);
+        (void)idle.prepare(caster);
+        (void)idle.prepare(companion);
+        paw.world[12] = x;
+        const auto *out = idle.prepare(paw);
+        expect(out && out != &paw && near(out->world[12], 0) && !idle.prepare(paw),
+            "idle Palico keeps one projected shadow throughout its animation");
+        paw.world[12] = companion.world[12] - x;
+        const auto *other = idle.prepare(paw);
+        expect(other && other != &paw && near(other->world[12], companion.world[12]),
+            "the other Palico keeps its own nearest shadow");
+    }
+    idle.begin_frame(ShadowQuality::Low);
+    (void)idle.prepare(caster);
+    paw.world[12] = 32.f;
+    expect(idle.prepare(paw) == &paw, "distant Palico decals stay untouched");
+    paw.world[12] = 23.f;
+    paw.primitive_count = 8;
+    paw.vertices.resize(8, paw.vertices.front());
+    expect(idle.prepare(paw) == &paw, "other segmented decals keep their original matching radius");
+    ActorShadows shadows;
+    shadows.begin_frame(ShadowQuality::Default);
+    expect(shadows.prepare(caster) == &caster && shadows.prepare(decal) == &decal, "original shadows pass through");
+    const std::array modes{ShadowQuality::Low, ShadowQuality::Medium, ShadowQuality::High, ShadowQuality::Ultra};
+    const std::array resolutions{32u, 64u, 96u, 128u};
+    for (size_t i = 0; i < modes.size(); ++i) {
+        shadows.begin_frame(modes[i]);
+        expect(shadows.prepare(decal) == &decal, "new frames have no stale caster");
+        expect(shadows.prepare(caster) == &caster, "the original actor is rendered");
+        DrawCall other = decal;
+        other.target.color_address = 4;
+        expect(shadows.prepare(other) == &other, "other framebuffer is independent");
+        other = decal;
+        other.world[12] = 1000;
+        expect(shadows.prepare(other) == &other, "distant decals keep their own geometry");
+        other = decal;
+        other.vertices.back().position[1] = 100;
+        expect(shadows.prepare(other) == &other, "a nonplanar effect is not a ground receiver");
+        other = decal;
+        other.material_color |= 0x00ff00;
+        expect(shadows.prepare(other) == &other, "colored particles sharing a shadow atlas are preserved");
+        const auto *out = shadows.prepare(decal);
+        expect(out && out != &decal, "posed mesh replaces the ground decal");
+        if (!out || out == &decal) continue;
+        float area = 0, min_x = 10000;
+        for (size_t n = 0; n < out->vertices.size(); n += 6) {
+            const auto &a = out->vertices[n].position, &b = out->vertices[n + 1].position,
+                       &c = out->vertices[n + 2].position;
+            area += (c[0] - a[0]) * (b[2] - a[2]);
+            min_x = std::min(min_x, a[0]);
+            expect(near(a[1], 0) && near(b[2] - a[2], 32.0f / resolutions[i]), "ground height and mask texel size");
+        }
+        expect(near(min_x, 10) && std::abs(area - 512) < 20, "directional light projects the expected triangle area");
+        expect(!out->texture.enabled && !out->depth.write_enabled && shadows.prepare(decal) == nullptr,
+            "overlapping original strips do not darken twice");
+    }
+    shadows.begin_frame(ShadowQuality::High);
+    for (const auto mode : modes) {
+        shadows.begin_frame(mode, true);
+        (void)shadows.prepare(caster);
+        const auto *out = shadows.prepare(decal);
+        expect(out && out != &decal && out->has_vertex_color, "soft edges use interpolated vertex alpha");
+        if (!out || out == &decal) continue;
+        bool interior = false, horizontal_edge = false, vertical_edge = false;
+        const auto &v = out->vertices;
+        for (size_t n = 0; n + 5 < v.size(); n += 6) {
+            interior |=
+                v[n].color == out->material_color && v[n + 1].color == v[n].color && v[n + 2].color == v[n].color;
+            horizontal_edge |= v[n].color != v[n + 2].color;
+            vertical_edge |= v[n].color != v[n + 1].color;
+        }
+        expect(interior && horizontal_edge && vertical_edge && shadows.prepare(decal) == nullptr,
+            "soft silhouette keeps a solid interior, fades both axes and replaces the decal only once");
+    }
+    for (const auto mode : modes) {
+        for (unsigned soft = 0; soft <= 3; ++soft) {
+            shadows.begin_frame(mode, soft, 100, false, true);
+            (void)shadows.prepare(caster);
+            const auto *dynamic = shadows.prepare(decal);
+            const auto *grid = dynamic ? shadows.coverage(*dynamic) : nullptr;
+            expect(grid && dynamic->vertices.size() == 6 && !shadows.coverage(caster),
+                "only a projected shadow receives the single-quad coverage grid");
+            if (!grid) continue;
+            const auto *shape = shadows.silhouette(*dynamic);
+            const unsigned size = shape->size;
+            expect(grid->width == size + 2 * soft && grid->stride() % 4 == 0 && grid->bytes() <= grid->pixels.size(),
+                "all resolutions and softness settings fit in word-aligned rows");
+            const auto &last = dynamic->vertices.back();
+            const float edge = float(grid->width - (soft ? 1u : 0u));
+            expect(near(last.texcoord[0], edge) && near(last.texcoord[1], edge) && last.color == 0,
+                "quad covers the last sample without marking the draw as opaque");
+
+            // Compare the packed rows with an independent, direct box filter.
+            const int radius = soft ? int(soft) - 1 : 0;
+            const unsigned area = (2 * radius + 1) * (2 * radius + 1);
+            bool matches = true;
+            for (unsigned row = 0; row < grid->width; ++row) {
+                for (unsigned col = 0; col < grid->stride(); ++col) {
+                    unsigned sum = 0;
+                    for (int dy = -radius; dy <= radius; ++dy)
+                        for (int dx = -radius; dx <= radius; ++dx) {
+                            const int x = int(col) - int(soft) + dx, y = int(row) - int(soft) + dy;
+                            if (x >= 0 && y >= 0 && unsigned(x) < size && unsigned(y) < size &&
+                                (shape->mask[y][x / 64] & (std::uint64_t{1} << (x % 64))))
+                                sum += shape->opacity;
+                        }
+                    matches &= grid->pixels[row * grid->stride() + col] == (sum + area / 2) / area;
+                }
+            }
+            expect(matches, "packed shadow opacity matches the reference filter including transparent padding");
+        }
+    }
+    for (const bool contact : {false, true}) {
+        shadows.begin_frame(ShadowQuality::Medium, 0, 100, contact);
+        (void)shadows.prepare(caster);
+        const auto *dynamic = shadows.prepare(decal);
+        expect(dynamic && dynamic != &decal && (shadows.contact() != nullptr) == contact,
+            "contact shading can be enabled independently of the projected silhouette");
+        const auto *foot = shadows.contact();
+        if (foot)
+            expect(foot->material_color == 0x1a000000 && foot->texture.enabled && foot->world == decal.world,
+                "contact draw retains the foot texture and scales its original alpha");
+        expect(!shadows.prepare(decal) && (shadows.contact() != nullptr) == contact,
+            "the second foot casts no duplicate silhouette");
+        expect(shadows.prepare(caster) == &caster && !shadows.contact(), "contact draws do not leak to the next mesh");
+    }
+    shadows.begin_frame(ShadowQuality::Low, 0, 0, true);
+    (void)shadows.prepare(caster);
+    expect(!shadows.prepare(decal) && !shadows.contact(), "zero opacity also hides contact shadows");
+    // The moving tip of one triangle must not rescale every stationary
+    // texel. Crossing the old extent must still admit the entire new pose.
+    ActorShadows motion;
+    ActorShadows::Silhouette first_pose{};
+    for (const float extent : {32.f, 31.f, 36.f, 25.f, 8.f}) {
+        caster.vertices[1].position[0] = caster.vertices[2].position[2] = extent;
+        motion.begin_frame(ShadowQuality::High);
+        (void)motion.prepare(caster);
+        const auto *out = motion.prepare(decal);
+        const auto *pose = out ? motion.silhouette(*out) : nullptr;
+        expect(pose != nullptr, "moving pose keeps its shadow");
+        if (!pose) continue;
+        if (extent == 32.f) first_pose = *pose;
+        if (extent == 31.f)
+            expect(pose->step_x == first_pose.step_x && pose->corner == first_pose.corner,
+                "minor pose changes keep the actor-local grid stable");
+        expect(pose->step_x[0] * pose->size >= extent - .001f && pose->step_x[0] * pose->size < extent * 1.6f,
+            "a growing or shrinking silhouette stays within a useful grid");
+    }
+    caster.vertices[1].position[0] = caster.vertices[2].position[2] = 32.f;
+    shadows.begin_frame(ShadowQuality::Default, true);
+    expect(shadows.prepare(caster) == &caster && shadows.prepare(decal) == &decal, "original decals ignore soft edges");
+    shadows.begin_frame(ShadowQuality::High);
+    caster.vertices[1].position[1] = 20;
+    caster.indices = {0, 1, 2};
+    caster.primitive = PrimitiveType::TriangleFan;
+    caster.lighting.lights[0].enabled = false;
+    (void)shadows.prepare(caster);
+    for (auto &v : decal.vertices) v.position[1] = v.position[0] * 0.25f + 1;
+    const auto *sloped = shadows.prepare(decal);
+    expect(sloped && sloped != &decal &&
+            std::all_of(sloped->vertices.begin(), sloped->vertices.end(),
+                [](const Vertex &v) { return std::abs(v.position[1] - 1.0f - 0.25f * v.position[0]) < 0.001f; }),
+        "animated indexed geometry follows the receiving slope without a directional light");
+    shadows.begin_frame(ShadowQuality::Low);
+    caster.indices = {0, 1, 99};
+    (void)shadows.prepare(caster);
+    expect(shadows.prepare(decal) == &decal, "invalid caster indices keep the original shadow");
+    shadows.begin_frame(ShadowQuality::Low);
+    caster.indices.assign(60000, 0);
+    (void)shadows.prepare(caster);
+    expect(shadows.prepare(decal) == &decal, "actors exceeding the work budget keep their original shadow");
+}
+
+void shadow_floor_and_motion_contracts() {
+    using mhp3rd::settings::ShadowQuality;
+    DrawCall caster{};
+    caster.world[0] = caster.world[5] = caster.world[10] = caster.world[15] = 1;
+    caster.projection[11] = -1;
+    caster.depth.test_enabled = true;
+    caster.primitive = PrimitiveType::Triangles;
+    caster.vertex_type = 1u << 9;
+    caster.vertices.resize(3);
+    caster.vertices[0].position = {-16, 10, -16, 1};
+    caster.vertices[1].position = {16, 10, -16, 1};
+    caster.vertices[2].position = {0, 10, 16, 1};
+    DrawCall floor = caster;
+    floor.vertex_type = 0x11a;
+    floor.texture.enabled = true;
+    floor.vertices[0].position = {-100, -52, -100, 1};
+    floor.vertices[1].position = {100, 48, -100, 1};
+    floor.vertices[2].position = {0, -2, 100, 1};
+    DrawCall decal = caster;
+    decal.texture.enabled = true;
+    decal.texture.width = decal.texture.height = 64;
+    decal.depth.write_enabled = false;
+    decal.blend = {true, 2, 3, 0};
+    decal.vertex_type = 0x122;
+    decal.material_color = 0xcc000000;
+    decal.primitive = PrimitiveType::TriangleStrip;
+    decal.primitive_count = 4;
+    decal.vertices.resize(4);
+    for (unsigned i = 0; i < 4; ++i) decal.vertices[i].position = {float(i % 2) * 12, 0, float(i / 2) * 12, 1};
+    ActorShadows shadows;
+    for (unsigned frame = 0; frame < 4; ++frame) {
+        shadows.begin_frame(ShadowQuality::Low);
+        if (frame == 3) floor.target.color_address = decal.target.color_address = caster.target.color_address = 8;
+        (void)shadows.prepare(floor);
+        (void)shadows.prepare(caster);
+        const auto *out = shadows.prepare(decal);
+        expect(out && out != &decal, "slope fixture produces a silhouette");
+        if (!out || out == &decal) continue;
+        const bool on_slope = std::all_of(out->vertices.begin(), out->vertices.end(), [](const Vertex &v) {
+            return near(v.position[1], 0.5f * v.position[0]); // two units above the receiving plane
+        });
+        expect(on_slope == (frame == 1 || frame == 2),
+            "horizontal foot decal follows the cached incline only on its own target");
+    }
+    // The game can draw an elevated foot decal over a lower, flat mesh that
+    // appears on just one of the two alternating display buffers.
+    for (auto &v : floor.vertices) v.position[1] = -18.f;
+    for (auto &v : decal.vertices) v.position[1] = 2.f;
+    ActorShadows alternating;
+    for (unsigned frame = 0; frame < 8; ++frame) {
+        alternating.begin_frame(ShadowQuality::High);
+        floor.target.color_address = decal.target.color_address = caster.target.color_address = (frame % 2) * 512;
+        caster.world[12] = decal.world[12] = float(frame / 4) * 8.f;
+        if (frame % 2 == 0) (void)alternating.prepare(floor);
+        (void)alternating.prepare(caster);
+        const auto *out = alternating.prepare(decal);
+        expect(out && out != &decal &&
+                std::all_of(out->vertices.begin(), out->vertices.end(),
+                    [](const Vertex &v) { return near(v.position[1], 2.f); }),
+            "the shadow stays at the game decal height across display buffers at rest and in motion");
+    }
+    // A moving foot crosses the crest before the hunter. Alternate color
+    // buffers and pass the scan radius while climbing the same shared slope.
+    ActorShadows walking;
+    caster.target.depth_address = floor.target.depth_address = decal.target.depth_address = 2048;
+    floor.vertices[0].position = {-500, -250, -500, 1};
+    floor.vertices[1].position = {500, 250, -500, 1};
+    floor.vertices[2].position = {0, 0, 500, 1};
+    for (auto &v : decal.vertices) v.position[1] = 0;
+    for (unsigned frame = 0; frame < 20; ++frame) {
+        walking.begin_frame(ShadowQuality::Medium);
+        floor.target.color_address = decal.target.color_address = caster.target.color_address = (frame % 2) * 512;
+        const float x = -180.f + 19.f * frame;
+        caster.world[12] = x;
+        caster.world[13] = .5f * x;
+        decal.world[12] = x + (frame % 2 ? 60.f : -60.f);
+        decal.world[13] = .5f * decal.world[12] + 4.f + (frame % 2 ? 3.f : -3.f);
+        (void)walking.prepare(floor);
+        (void)walking.prepare(caster);
+        const auto *out = walking.prepare(decal);
+        if (!frame) continue;
+        expect(out && out != &decal &&
+                std::all_of(out->vertices.begin(), out->vertices.end(),
+                    [](const Vertex &v) { return near(v.position[1], 4.f + .5f * v.position[0]); }),
+            "foot animation and cache boundaries do not change the shadow plane on a continuous incline");
+    }
+    // Flat treads rise by 14 every 42 units, with gaps at the risers. The
+    // hunter follows a continuous collision ramp above the visible steps.
+    ActorShadows stairs;
+    floor.vertices.clear();
+    for (int step = -6; step < 6; ++step) {
+        const float z = 42.f * step;
+        for (auto corner : {0, 1, 2, 2, 1, 3}) {
+            Vertex v{};
+            v.position = {corner & 1 ? 180.f : -180.f, 14.f * step - 36.f, z + (corner & 2 ? 18.f : -18.f), 1};
+            floor.vertices.push_back(v);
+        }
+    }
+    for (int frame = 0; frame < 24; ++frame) {
+        stairs.begin_frame(ShadowQuality::Low);
+        floor.target.color_address = decal.target.color_address = caster.target.color_address = (frame % 2) * 512;
+        const float z = -96.f + 17.f * std::min(frame, 23 - frame);
+        caster.world[12] = decal.world[12] = 0;
+        caster.world[14] = z;
+        caster.world[13] = z / 3.f;
+        decal.world[14] = z + (frame % 2 ? 48.f : -48.f);
+        decal.world[13] = 4.f + decal.world[14] / 3.f;
+        (void)stairs.prepare(floor);
+        (void)stairs.prepare(caster);
+        const auto *out = stairs.prepare(decal);
+        if (!frame) continue;
+        expect(out && out != &decal &&
+                std::all_of(out->vertices.begin(), out->vertices.end(),
+                    [](const Vertex &v) { return near(v.position[1], 4.f + v.position[2] / 3.f); }),
+            "the shadow follows the stair gradient on both ascent and descent across flat treads");
+    }
+    // A narrow ledge gives only one column of samples. A lower storey
+    // provides a full grid, but must not tilt the shadow above it.
+    for (bool ledge : {true, false}) {
+        ActorShadows isolated;
+        const float width = ledge ? 10.f : 180.f;
+        const float base = ledge ? 0.f : -80.f;
+        floor.vertices.clear();
+        for (auto corner : {0, 1, 2, 2, 1, 3}) {
+            Vertex v{};
+            const float z = corner & 2 ? 160.f : -160.f;
+            v.position = {corner & 1 ? width : -width, base + z * .25f, z, 1};
+            floor.vertices.push_back(v);
+        }
+        caster.world[13] = caster.world[14] = decal.world[13] = decal.world[14] = 0;
+        for (int frame = 0; frame < 2; ++frame) {
+            isolated.begin_frame(ShadowQuality::Low);
+            (void)isolated.prepare(floor);
+            (void)isolated.prepare(caster);
+            const auto *out = isolated.prepare(decal);
+            expect(out && out != &decal &&
+                    std::all_of(out->vertices.begin(), out->vertices.end(),
+                        [](const Vertex &v) { return near(v.position[1], 0.f); }),
+                "collinear samples and a lower storey preserve the original receiver");
+        }
+    }
+    // A flat trail folds into an uphill bank. A single fitted plane cuts
+    // through the bank even with the normal four units of foot clearance.
+    caster.world[12] = decal.world[12] = 0;
+    caster.vertices[0].position = {-96, 0, -96, 1};
+    caster.vertices[1].position = {96, 0, -96, 1};
+    caster.vertices[2].position = {96, 0, 96, 1};
+    for (auto &v : decal.vertices) v.position[1] = 4;
+    floor.vertices.clear();
+    for (int side : {-1, 1}) {
+        for (auto corner : {0, 1, 2, 2, 1, 3}) {
+            Vertex v{};
+            const float x = corner & 1 ? 180.f * side : 0.f;
+            v.position = {x, std::max(0.f, .5f * x), corner & 2 ? 180.f : -180.f, 1};
+            floor.vertices.push_back(v);
+        }
+    }
+    for (bool mask : {false, true}) {
+        ActorShadows bank;
+        for (int i = 0; i < 2; ++i) {
+            bank.begin_frame(ShadowQuality::Medium, 1, 100, false, mask);
+            (void)bank.prepare(floor);
+            (void)bank.prepare(caster);
+            const auto *out = bank.prepare(decal);
+            if (!i) continue;
+            expect(out && out != &decal && !out->vertices.empty() &&
+                    std::all_of(out->vertices.begin(), out->vertices.end(),
+                        [](const Vertex &v) { return v.position[1] > std::max(0.f, .5f * v.position[0]); }),
+                "both shadow paths stay above the two sides of a terrain fold");
+            if (!mask || !out || out == &decal) continue;
+            const auto &bent = *bank.silhouette(*out);
+            auto flat = bent;
+            flat.lift = {};
+            flat.curved = false;
+            std::vector<Vertex> replay;
+            ActorShadows::quad(flat, bent, .5f, replay);
+            bool smooth = bent.curved && replay.size() == out->vertices.size() && replay.size() > 6;
+            for (std::size_t k = 0; smooth && k < replay.size(); ++k) {
+                const auto &v = replay[k];
+                const auto &end = out->vertices[k];
+                const float lift = bent.lift_at(v.texcoord[0] + bent.border(), v.texcoord[1] + bent.border());
+                smooth = v.texcoord == end.texcoord && near(v.position[1], end.position[1] - .5f * lift);
+            }
+            expect(smooth, "intermediate frames blend the receiver height without sliding the mask");
+            bank.begin_frame(ShadowQuality::Medium, 1, 100, false, true);
+            auto other = caster;
+            auto sprite = decal;
+            other.target.depth_address = sprite.target.depth_address = 4096;
+            (void)bank.prepare(other);
+            const auto *reset = bank.prepare(sprite);
+            expect(reset && reset->vertices.size() == 6 && !bank.silhouette(*reset)->curved,
+                "a fresh surface retains the single quad and no deformation from the previous actor");
+        }
+    }
+    ActorShadows::Silhouette older{}, newer{};
+    older.size = newer.size = 4;
+    older.opacity = newer.opacity = 100;
+    older.step_x = newer.step_x = {1, 0, 0};
+    older.step_z = newer.step_z = {0, 0, 1};
+    newer.corner = {8, 4, 0};
+    older.mask[1][0] = 0b0011;
+    newer.mask[1][0] = 0b0110;
+    for (bool soft : {false, true}) {
+        older.soft = newer.soft = soft;
+        std::vector<Vertex> vertices;
+        ActorShadows::blend(older, newer, 0.25f, vertices);
+        bool overlap = false, entering = false, leaving = false;
+        for (const auto &v : vertices) {
+            expect(near(v.position[1], 1), "intermediate silhouette follows receiver motion");
+            overlap |= v.color >> 24u == 100;
+            entering |= v.color >> 24u == 25;
+            leaving |= v.color >> 24u == 75;
+        }
+        expect(overlap && entering && leaving, "quarter frame preserves overlap and fades the two moving edges");
+    }
+    std::vector<Vertex> quad;
+    ActorShadows::quad(older, newer, .25f, quad);
+    expect(quad.size() == 6 && near(quad.front().position[0], 1.5f) && near(quad.back().position[1], 1.f),
+        "replay moves the soft shadow quad with the interpolated ground plane");
+    newer.soft = 2;
+    ActorShadows::quad(older, newer, .5f, quad);
+    expect(quad.empty(), "changing filter widths never combines incompatible masks");
+    newer.soft = older.soft;
+    ActorShadows::Silhouette edge{};
+    edge.size = ActorShadows::kMaxResolution;
+    edge.opacity = 100;
+    edge.step_x = {1, 0, 0};
+    edge.step_z = {0, 0, 1};
+    edge.mask.back().back() = std::uint64_t{1} << 63;
+    for (unsigned level : {2u, 3u, 4u}) {
+        edge.soft = level;
+        std::vector<Vertex> vertices;
+        ActorShadows::blend(edge, edge, 0, vertices);
+        unsigned peak = 0;
+        for (const auto &v : vertices) peak = std::max(peak, v.color >> 24u);
+        expect(peak ==
+                (level == 2          ? 11u
+                        : level == 3 ? 4u
+                                     : 0u),
+            "the last mask bit is filtered with a transparent border and invalid radii are rejected");
+    }
+    std::vector<Vertex> mismatch(1);
+    newer.size = 32;
+    ActorShadows::blend(older, newer, 0.5f, mismatch);
+    expect(mismatch.empty(), "changing shadow quality between frames never combines different sample grids");
+}
+
 void checked_decode_progress_contract() {
     psprecomp::GuestMemory memory;
     floats(memory, vertices, 12.5f, -4.25f, 7.75f);
@@ -662,6 +1212,8 @@ int main() {
     auto *original_output = checked ? std::cout.rdbuf(diagnostics.rdbuf()) : nullptr;
     control_flow();
     bounded_list_and_offset_contracts();
+    actor_shadow_contracts();
+    shadow_floor_and_motion_contracts();
     vertex_formats();
     mirrored_vram_vertices_and_indices();
     draws();

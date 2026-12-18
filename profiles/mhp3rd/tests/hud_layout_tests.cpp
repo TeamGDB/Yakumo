@@ -195,6 +195,14 @@ void test_packets() {
     check(icons.at(8000) == Part::None, "icon ownership ends when its frame ends");
 }
 void test_origins() {
+    Layout custom;
+    custom.blocks[index(Part::Status)] = {0.8f, 0.1f, 0.2f};
+    const Part scope = quest_part(0x0A17399C, 0x0A168F74);
+    check(scope == Part::Other && transform(custom, scope).identity() && transform(custom, scope, 0.8f, 1.f).identity(),
+        "the bowgun scope stays centered and full size with moved and scaled status bars");
+    check(quest_part(0x0A17399C, 0x0A167D0C) == Part::Status && quest_part(0x0A17399C, 0x0A167D30) == Part::Status &&
+            !transform(custom, quest_part(0x0A173A74, 0x0A168F74)).identity(),
+        "ordinary bowgun gauges and health bars still follow the status layout");
     check(quest_part(0x0A17399C) == Part::Status && quest_part(0x0A173A68) == Part::Status &&
             quest_part(0x0A173A74) == Part::Status && quest_part(0x0A173B88) == Part::Status,
         "clock, weapon gauges, bars and party plates share the status group");

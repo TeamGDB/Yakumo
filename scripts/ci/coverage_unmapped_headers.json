@@ -4,8 +4,8 @@
     "reason": "AudioSink method declarations have no standalone LLVM line map. Their out-of-line implementations and actual SDL output-gain behavior are covered by renderer/audio regression tests and remain subject to the normal diff gate."
   },
   "profiles/mhp3rd/host/settings/settings.hpp": {
-    "sha256": "8854415e8ff48f453a93a563d8f0a7539e6d4637b3aad2501464a7792f311074",
-    "reason": "Reviewed settings declarations and aggregate defaults only, including independent damage-number, monster-HP mode, normalized placement and panel-scale settings. Default, round-trip, invalid-value, bounds and actual menu/reset tests cover the out-of-line behavior; no executable body is exempted."
+    "sha256": "68874e6469b524af258e3d1907247840b988dd6fce2ce2086f37fe669d79781b",
+    "reason": "Settings declarations, enums and aggregate defaults only. Settings and menu tests cover defaults, round trips, bounds and reset behavior for shadows, filtering, color correction and combat overlays."
   },
   "profiles/mhp3rd/host/perf/perf_overlay.hpp": {
     "sha256": "48d8fd2b2912a0231e0d8293bf0f9027a091235c0bae95d68845a6d4a058bc79",
@@ -68,8 +68,8 @@
     "reason": "Reviewed documentation-only additions for physical scancodes and owned window lifecycle commands. Parsing, input/release behavior and rejection cases are tested in the out-of-line implementation; no executable header body changed."
   },
   "profiles/mhp3rd/host/gpu/vulkan_renderer.hpp": {
-    "sha256": "3fb867ff525906ada2d7523484f7f3e91c6a241cf1510fb7386221616148cc24",
-    "reason": "Reviewed activation-consumer and full-skinning-span policy declarations/comments only; no executable header body changed. Renderer/UI regressions cover compatibility activation, one-shot consumption, expiry, interpolation and ordinary presentation; GE fixtures retain previously unreferenced vertices for temporal replay. Out-of-line implementations remain subject to the normal diff gate. Adaptive touch accessors are declarations only; touch/render input behavior remains covered by the out-of-line regression suites."
+    "sha256": "aaaf204f70b1f6aeebe90463703d18109dbe77b7730019c2115a24e8c39301b8",
+    "reason": "The new private submit_prepared method is a declaration only. Actor shadow pixel tests exercise prepared draws and ordinary rendering through the public renderer. Renderer and UI tests cover compatibility, interpolation, presentation and touch accessors."
   },
   "profiles/mhp3rd/host/gpu/texture_pack_import.hpp": {
     "sha256": "238e36ba2e5b2ce197d432c60bf80cde774e28d3f4eb8bcb3eb80412eab41b5a",
@@ -92,8 +92,8 @@
     "reason": "Reviewed types, constants, function declarations and defaulted comparison operators; no handwritten function body is exempted. Independent block geometry, movement speed/diagonals, clipping, bounds and settings persistence are tested in out-of-line implementations subject to the normal diff gate."
   },
   "profiles/mhp3rd/host/gpu/hud_packets.hpp": {
-    "sha256": "b3c85c62ffdefc216816fb8056f8470f153e957b2b9fea12f88caea54a7e51ca",
-    "reason": "Reviewed class/function declarations and private storage only; no executable body is exempted. Packet overwrite, range bounds and deferred glyph/icon ownership implementations have synthetic tests and remain subject to the normal diff gate."
+    "sha256": "94fd958137e121f1c595ab0753ba579e1181a63f314bfe3cb6e768345e23a451",
+    "reason": "The quest_part declaration gains an optional child return address. HUD layout tests cover the centered bowgun scope, movable weapon gauges and callers using the default argument. Packet tagging and classification remain in the measured implementation."
   },
   "profiles/mhp3rd/host/ui/hud_editor.hpp": {
     "sha256": "2f8876d4c41f4c9d62df75dfa51391b5d9ac7cb6cf4f903d00d7f5a9cf95e07d",

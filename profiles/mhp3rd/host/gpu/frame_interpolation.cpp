@@ -14,13 +14,17 @@ float length3(const float *v) noexcept {
 
 } // namespace
 
-DrawSummary summarize(const DrawCall &call) {
+DrawSummary summarize(const DrawCall &call, bool projected_shadow) {
     DrawSummary draw{};
-    draw.vertex_address = call.vertex_address;
-    draw.index_address = call.index_address;
+    // A shadow's original foot strip can live in alternating guest buffers. Its
+    // atlas persists; the matcher separates actors sharing it by their positions.
+    draw.vertex_address = projected_shadow ? call.texture.address : call.vertex_address;
+    draw.index_address = projected_shadow ? 0u : call.index_address;
     draw.vertex_type = call.vertex_type;
     draw.texture_address = call.texture.enabled ? call.texture.address : 0u;
-    draw.count = call.primitive_count;
+    // The projected mesh has no guest vertex count. Its source decal identifies
+    // it across animated poses. Empty guest draws never reach the renderer.
+    draw.count = projected_shadow ? 0u : call.primitive_count;
     draw.primitive = call.primitive;
     draw.target = call.target.color_address;
     draw.perspective = !call.through && !call.clear_mode && !is_orthographic(call.projection);

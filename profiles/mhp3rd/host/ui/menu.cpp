@@ -475,6 +475,117 @@ void Menu::video() {
         renderer().set_sharp_screen(s.sharp_screen);
         settings::save();
     }
+    if (toggle_row("Color Correction", s.color_correction,
+            options_for("video.color_correction",
+                "Adjust scene colors and choose a preset for the game and HUD. Turning this off keeps your values."))) {
+        s.color_correction = !s.color_correction;
+        settings::save();
+    }
+    if (s.color_correction) {
+        const auto color_slider = [&](const char *label, std::uint32_t &value, int low, int high, const char *key,
+                                      const char *hint) {
+            int amount = static_cast<int>(value);
+            if (slider_row(label, amount, low, high, 5, "%d%%", options_for(key, hint))) {
+                value = static_cast<std::uint32_t>(amount);
+                settings::save();
+            }
+        };
+        using Preset = settings::ColorPreset;
+        static constexpr const char *presets[] = {"Default", "Protanopia", "Deuteranopia", "Tritanopia", "Custom RGB"};
+        const int current = static_cast<int>(s.color_preset);
+        if (const int delta = choice_row("Color Preset", presets[current],
+                options_for("video.color_preset",
+                    "Presets adjust the game and HUD. Try Protanopia or Deuteranopia for red and green, "
+                    "Tritanopia for blue and yellow, or Custom RGB to tune each channel."))) {
+            s.color_preset = static_cast<Preset>(cycle(current, delta, static_cast<int>(std::size(presets))));
+            settings::save();
+        }
+        if (s.color_preset == Preset::CustomRGB) {
+            constexpr auto hint = "100% keeps the original channel level in the game and HUD.";
+            color_slider("Red", s.red_gain, 0, 200, "video.red_gain", hint);
+            color_slider("Green", s.green_gain, 0, 200, "video.green_gain", hint);
+            color_slider("Blue", s.blue_gain, 0, 200, "video.blue_gain", hint);
+        } else if (s.color_preset != Preset::Default) {
+            color_slider("Preset Strength", s.color_strength, 0, 100, "video.color_strength",
+                "Increase the color shift until markers are easy to tell apart. 0% disables the preset.");
+        }
+        color_slider(
+            "Brightness", s.brightness, 50, 150, "video.brightness", "100% keeps the original scene brightness.");
+        color_slider(
+            "Contrast", s.contrast, 50, 150, "video.contrast", "Adjust the difference between light and dark areas.");
+        color_slider(
+            "Saturation", s.saturation, 0, 200, "video.saturation", "0% is grayscale. 100% keeps the original colors.");
+        color_slider("Color Temperature", s.color_temperature, 50, 150, "video.color_temperature",
+            "Below 100% cools the picture. Above 100% warms it.");
+    }
+    section("Graphic Settings:");
+    {
+        static constexpr const char *modes[] = {
+            "Default", "Low (Dynamic)", "Medium (Dynamic)", "High (Dynamic)", "Ultra (Dynamic)"};
+        const int current = static_cast<int>(s.shadows);
+        if (const int delta = choice_row("Shadow Quality", modes[current],
+                options_for("video.shadows",
+                    "Default uses the original ground shadows. Dynamic projects animated models onto the ground. "
+                    "Higher quality draws a finer silhouette."))) {
+            s.shadows = static_cast<settings::ShadowQuality>(cycle(current, delta, static_cast<int>(std::size(modes))));
+            settings::save();
+        }
+    }
+    {
+        static constexpr const char *levels[] = {"Off", "Low", "Medium", "High"};
+        auto options = options_for("video.soft_shadows",
+            "Low smooths the outline. Medium and High spread the edge over more samples and cost more to draw.");
+        if (s.shadows == settings::ShadowQuality::Default) {
+            options.disabled = true;
+            options.note = "Choose a dynamic shadow quality";
+        }
+        if (const int delta = choice_row("Soft Shadow Edges", levels[s.soft_shadows], options)) {
+            s.soft_shadows = cycle(static_cast<int>(s.soft_shadows), delta, static_cast<int>(std::size(levels)));
+            settings::save();
+        }
+    }
+    {
+        auto options = options_for(
+            "video.shadow_opacity", "Adjust the darkness of dynamic shadows. 100% keeps their original strength.");
+        if (s.shadows == settings::ShadowQuality::Default) {
+            options.disabled = true;
+            options.note = "Choose a dynamic shadow quality";
+        }
+        int opacity = static_cast<int>(s.shadow_opacity);
+        if (slider_row("Shadow Opacity", opacity, 0, 100, 5, "%d%%", options)) {
+            s.shadow_opacity = static_cast<std::uint32_t>(opacity);
+            settings::save();
+        }
+    }
+    {
+        auto options = options_for("video.contact_shadows",
+            "Keep a faint patch of shade under each character or monster alongside the dynamic shadow.");
+        if (s.shadows == settings::ShadowQuality::Default || !s.shadow_opacity) {
+            options.disabled = true;
+            options.note = "Choose visible dynamic shadows";
+        }
+        if (toggle_row("Contact Shadows", s.contact_shadows, options)) {
+            s.contact_shadows = !s.contact_shadows;
+            settings::save();
+        }
+    }
+    {
+        static constexpr const char *levels[] = {"Off", "2x", "4x", "8x", "16x"};
+        int index = 0;
+        while (index < 4 && (1u << index) < s.anisotropy) ++index;
+        if (const int delta = choice_row("Anisotropic Filtering", levels[index],
+                options_for("video.anisotropy",
+                    "Reduce shimmer on 3D surfaces seen at an angle. Higher levels sample more texels and can lower FPS."))) {
+            s.anisotropy = 1u << cycle(index, delta, static_cast<int>(std::size(levels)));
+            settings::save();
+        }
+    }
+    if (toggle_row("FXAA", s.fxaa,
+            options_for(
+                "video.fxaa", "Smooth jagged edges in the 3D scene before drawing the HUD. May lower frame rate."))) {
+        s.fxaa = !s.fxaa;
+        settings::save();
+    }
     section("Textures:");
     if (choice_row("Texture Filter", s.sharp_textures ? "Sharp" : "Smooth",
             options_for("video.sharp_textures",
@@ -638,6 +749,22 @@ void Menu::video() {
         restore("video.sharp_textures", s.sharp_textures, d.sharp_textures);
         restore("video.ui_textures", s.ui_textures, d.ui_textures);
         restore("video.texture_pack", s.texture_pack, d.texture_pack);
+        restore("video.color_correction", s.color_correction, d.color_correction);
+        restore("video.color_preset", s.color_preset, d.color_preset);
+        restore("video.color_strength", s.color_strength, d.color_strength);
+        restore("video.red_gain", s.red_gain, d.red_gain);
+        restore("video.green_gain", s.green_gain, d.green_gain);
+        restore("video.blue_gain", s.blue_gain, d.blue_gain);
+        restore("video.brightness", s.brightness, d.brightness);
+        restore("video.contrast", s.contrast, d.contrast);
+        restore("video.saturation", s.saturation, d.saturation);
+        restore("video.color_temperature", s.color_temperature, d.color_temperature);
+        restore("video.anisotropy", s.anisotropy, d.anisotropy);
+        restore("video.fxaa", s.fxaa, d.fxaa);
+        restore("video.contact_shadows", s.contact_shadows, d.contact_shadows);
+        restore("video.shadows", s.shadows, d.shadows);
+        restore("video.soft_shadows", s.soft_shadows, d.soft_shadows);
+        restore("video.shadow_opacity", s.shadow_opacity, d.shadow_opacity);
         restore("video.gpu_compat", s.gpu_compat, d.gpu_compat);
         restore("video.present_mode", s.present_mode, d.present_mode);
         restore("video.frame_rate", s.frame_rate, d.frame_rate);

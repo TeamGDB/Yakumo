@@ -50,7 +50,7 @@ struct DrawSummary {
 
 // Fills the fields of a summary that come from the draw itself; `eligible`
 // is decided once the frame's displayed framebuffer is known.
-DrawSummary summarize(const DrawCall &call);
+DrawSummary summarize(const DrawCall &call, bool projected_shadow = false);
 // Marks the perspective draws into `displayed` eligible.
 void mark_eligible(std::vector<DrawSummary> &draws, std::uint32_t displayed) noexcept;
 

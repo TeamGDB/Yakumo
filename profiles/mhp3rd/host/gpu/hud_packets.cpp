@@ -4,9 +4,12 @@
 
 namespace mhp3rd::gpu::hud {
 
-Part quest_part(std::uint32_t return_address) {
+Part quest_part(std::uint32_t return_address, std::uint32_t child_ra) {
     switch (return_address) {
     case 0x0A17399Cu: // weapon gauges
+        // The bowgun scope draws its ring, reticle and ammo through one
+        // call inside the weapon gauge dispatcher. Keep them in camera space.
+        return child_ra == 0x0A168F74u ? Part::Other : Part::Status;
     case 0x0A173A68u: // clock
     case 0x0A173A74u: // health/stamina
     case 0x0A173B88u: // party plates and their queued names
