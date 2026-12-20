@@ -4,6 +4,8 @@ This directory holds Yakumo's ad hoc networking: the client for PSP ad hoc serve
 
 ## License
 
+**Modification notice — 2026-12-18.** Yakumo contributors modified `client.cpp` and `client.hpp` to support configurable PDP and PTP port offsets and detect port collisions after translation. These changes carry the same GPL terms and Classpath exception as the rest of this directory.
+
 The files in this directory are licensed under the GNU General Public License, version 3 or (at your option) any later version ([`COPYING`](COPYING)), with the Classpath exception 2.0 ([`EXCEPTION`](EXCEPTION)). The rest of the repository is under the MIT License.
 
 The GPL keeps this code, and future changes to it, open to the projects that share these protocols, such as [aemu](https://github.com/MrColdbird/aemu), [aemu_postoffice](https://github.com/Kethen/aemu_postoffice), [adhoc-ng](https://github.com/friendlyanon/adhoc-ng) and [PPSSPP](https://github.com/hrydgard/ppsspp), so they can use whatever is helpful to them. They may remove the exception when they do; its text allows that.
@@ -19,7 +21,7 @@ The client and the server speak two protocols designed by others; thanks to that
 
 PPSSPP speaks both of them too.
 
-The client applies the configured port offset to PDP and PTP game ports at the relay boundary. Guest socket state and the server's TCP endpoints keep their original numbers. The offset range and wire behavior follow the protocol details in PPSSPP's [settings](https://github.com/hrydgard/ppsspp/blob/master/Core/Config.cpp), [ad hoc port handling](https://github.com/hrydgard/ppsspp/blob/master/Core/HLE/sceNetAdhoc.cpp) and [relay transport](https://github.com/hrydgard/ppsspp/blob/master/Core/HLE/AdhocTransportRelay.cpp).
+The client applies the configured offset to PDP and PTP game ports at the relay boundary. Guest sockets and the server's TCP endpoints keep their original port numbers. See [Port offset](../../../../docs/SOURCE_PROVENANCE.md#port-offset) for the interoperability rules and the PPSSPP source revisions reviewed.
 
 The implementation in this directory was written for Yakumo and tested against running servers; [`docs/SOURCE_PROVENANCE.md`](../../../../docs/SOURCE_PROVENANCE.md#ad-hoc-networking) records what it is based on. Local network discovery (`discovery.cpp`, UDP 27314) is Yakumo's own protocol, described in `discovery.hpp`; other projects are welcome to implement it too.
 
