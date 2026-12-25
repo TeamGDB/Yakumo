@@ -589,6 +589,29 @@ The font-spacing contracts in `mhp3rd_kernel_hle_tests` use an independently aut
 
 - Menu navigation and touch geometry: the renderer/UI and touch suites use real SDL fingers, touch-emulated mouse events and synthetic keyboard/pointer input. They check comfortable rows, stable geometry across input-source changes, visible scrollbars, low-window Close Menu bounds, cancelled drags, tap-to-resume, child Back versus whole-menu header close, per-tab scroll restoration, descriptive child paths, the Free Camera-only control guide without toggling the setting, ordinary rows without duplicate help buttons, modal shortcut blocking, vertical-versus-horizontal slider intent and bounded momentum. Density contracts cover framebuffer conversion, phone-height limits and invalid scale observations; a landscape-phone render checks that at least five option rows fit and touch tabs have no horizontal scrollbar. Tab dragging and touch-arrow taps retain the selected section; wide pointer and touch menus retain their centered width limit and scrollable tabs. Footer regressions cover wrapped keyboard hints in short/portrait/wide windows, a long description with real scrolling and preservation while reading it, and separation from the actions below. Captures retain the actual Vulkan-rendered footer, Free Camera guide and menu. Physical Android display scaling, touch feel, rotation and full gameplay remain manual checks. Compare `MHP3RD_MENU_COMFORT=0` and `MHP3RD_MENU_INERTIA=0` when investigating geometry or momentum regressions.
 
+`mhp3rd_renderer_gpu_interpolation_tests` runs the Vulkan primitive contracts with
+`MHP3RD_GPU_INTERPOLATION=1` and GPU compatibility mode off. The decoded pose
+sequence requests 120 fps to exercise repeated presents. For a game-data check,
+use `MHP3RD_CHECK_REPLAY=1` with `MHP3RD_SCREENSHOT_DIR` and inspect midpoint
+differences against the CPU reference, especially silhouettes and lighting.
+For timings, remove the replay check, enable `MHP3RD_TRACE_INTERPOLATION=profile`
+and compare the same scene with both switches off, then with the cache and
+finally with both on. Verify that the GPU vertex count changes and check game
+speed as well as frame times. Repeat at 30 and 60 fps and on a warmed-up phone
+before enabling the experimental path on handhelds by default.
+
+`mhp3rd_renderer_async_match_tests` and `mhp3rd_renderer_serial_replay_tests`
+exercise the same public triangles with background matching and with the
+original scheduling and batching paths. The fixtures overlap sprites, change
+the scissor, flip without idle time and switch back to 30 FPS with a pair
+pending. For a Windows timing comparison, keep the same refresh rate, Vsync,
+resolution, scene and save copy. Compare `MHP3RD_NO_FINE_PACING=1` against
+the default with `MHP3RD_TRACE_INTERPOLATION=profile`. Check late wakes,
+missed presents, game speed and maximum frame intervals. Compare
+`MHP3RD_ASYNC_MATCH=1` separately with synchronous matching, and record
+worker wait time as well as total matching time. Keep `MHP3RD_CHECK_REPLAY`
+off during timing runs.
+
 The three `mhp3rd_renderer_plain_alpha_{normal,legacy,refused}_tests` reuse the
 bounded primitive/opacity contracts in forced compatibility mode. They cover
 alpha rejection, exact RGBA, sampled textures, depth writes/occlusion, rollback

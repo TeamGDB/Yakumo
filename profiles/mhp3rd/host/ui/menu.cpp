@@ -164,11 +164,15 @@ public:
     [[nodiscard]] bool quit() const noexcept { return quit_; }
 
 private:
-    enum class Confirm { None, Quit, Setup, DeletePreset };
+    enum class Confirm { None, Quit, Setup, DeletePreset, GpuRestart };
 
     std::string path() const;
     std::string previous_path_;
     void video();
+    void save_gpu_choice() {
+        settings::save();
+        confirm_ = Confirm::GpuRestart;
+    }
     void audio();
     void controls();
     void preset_rows();
@@ -729,10 +733,26 @@ void Menu::video() {
             "renderer optimizations. Auto enables it only when the GPU self-test fails or a shader cannot be "
             "created. Changes apply after restarting Yakumo. Active now: " +
                 renderer().gpu_compat_status() + ".");
-        if (const int delta = choice_row("GPU Compatibility (restart required)", kCompat[current], o)) {
+        if (const int delta = choice_row("GPU Compatibility", kCompat[current], o)) {
             s.gpu_compat = static_cast<settings::GpuCompat>(cycle(current, delta, 3));
-            settings::save();
+            save_gpu_choice();
         }
+    }
+    if (toggle_row("GPU Interpolation (Experimental)", s.gpu_interpolation,
+            options_for("video.gpu_interpolation",
+                std::string("Blend character and monster poses on the GPU above 30 FPS. Restart Yakumo to apply. "
+                            "GPU Compatibility disables this. Active now: ") +
+                    (renderer().gpu_interpolation_enabled() ? "On." : "Off.")))) {
+        s.gpu_interpolation = !s.gpu_interpolation;
+        save_gpu_choice();
+    }
+    if (toggle_row("Async Frame Matching (Experimental)", s.async_match,
+            options_for("video.async_match",
+                std::string("Match objects between frames on a worker thread above 30 FPS. Takes effect immediately. "
+                            "GPU Compatibility disables this. Active now: ") +
+                    (renderer().async_match_enabled() ? "On." : "Off.")))) {
+        s.async_match = !s.async_match;
+        settings::save();
     }
     font_rows();
     section("Reset to Defaults:");
@@ -766,6 +786,8 @@ void Menu::video() {
         restore("video.soft_shadows", s.soft_shadows, d.soft_shadows);
         restore("video.shadow_opacity", s.shadow_opacity, d.shadow_opacity);
         restore("video.gpu_compat", s.gpu_compat, d.gpu_compat);
+        restore("video.gpu_interpolation", s.gpu_interpolation, d.gpu_interpolation);
+        restore("video.async_match", s.async_match, d.async_match);
         restore("video.present_mode", s.present_mode, d.present_mode);
         restore("video.frame_rate", s.frame_rate, d.frame_rate);
         restore("video.frame_rate_auto", s.frame_rate_auto, d.frame_rate_auto);
@@ -2033,7 +2055,7 @@ void Menu::system() {
     info_row("Interface", std::string("Dear ImGui ") + IMGUI_VERSION);
 }
 
-// The quit and setup confirmations. False when the menu should close.
+// Menu confirmations and the GPU restart reminder. False when the menu should close.
 bool Menu::confirm_dialog() {
     if (confirm_ != Confirm::None && !ImGui::IsPopupOpen("##confirm")) ImGui::OpenPopup("##confirm");
     const ImGuiIO &io = ImGui::GetIO();
@@ -2050,6 +2072,18 @@ bool Menu::confirm_dialog() {
             return true;
         }
         confirm_opened_ = true;
+        if (confirm_ == Confirm::GpuRestart) {
+            heading("Restart Required");
+            paragraph("Your GPU settings will take effect the next time you start Yakumo.", colors::kTextDim);
+            ImGui::Dummy({0.0f, font * 0.6f});
+            if (big_button("OK", ImGui::GetContentRegionAvail().x, true)) {
+                confirm_ = Confirm::None;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SetItemDefaultFocus();
+            ImGui::EndPopup();
+            return true;
+        }
         if (confirm_ == Confirm::DeletePreset) {
             settings::Settings &s = settings::current();
             heading("Delete the preset " + s.control_preset.user + "?");

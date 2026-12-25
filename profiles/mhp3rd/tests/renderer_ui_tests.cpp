@@ -1005,6 +1005,29 @@ void primitive_contracts(gpu::VulkanRenderer &renderer) {
         v.color = 0xff2255cc;
         return v;
     };
+    {
+        // Consecutive through-mode packets with identical state must keep
+        // their vertex order. A scissor change ends the run.
+        auto sprite = draw;
+        renderer.begin_frame();
+        renderer.submit(clear, memory);
+        renderer.submit(sprite, memory);
+        sprite.vertices = {vertex(210, 130), vertex(260, 180)};
+        renderer.submit(sprite, memory);
+        sprite.viewport.scissor_x2 = 200;
+        for (auto &v : sprite.vertices) v.color = 0xff00ff00;
+        renderer.submit(sprite, memory);
+        renderer.present(0x04000000);
+        expect(pixel() == 0xff2255cc, "batched sprites preserve order and stop at a scissor change");
+
+        renderer.begin_frame();
+        renderer.submit(clear, memory);
+        sprite.viewport.scissor_x2 = 479;
+        renderer.submit(sprite, memory);
+        renderer.submit(draw, memory);
+        renderer.present(0x04000000);
+        expect(pixel() == 0xff000000, "a later screen sprite covers an earlier one in the same batch");
+    }
     for (auto primitive : {gpu::PrimitiveType::Triangles, gpu::PrimitiveType::TriangleStrip,
              gpu::PrimitiveType::TriangleFan, gpu::PrimitiveType::Sprites}) {
         draw.primitive = primitive;
@@ -1390,6 +1413,8 @@ void primitive_contracts(gpu::VulkanRenderer &renderer) {
     draw.bone_matrices = nullptr;
     draw.raw_vertices = nullptr;
     draw.raw_count = draw.raw_stride = 0;
+    // More than one intermediate present exercises the same pose pair at different factors.
+    renderer.set_frame_rate(settings::FrameRate::Fps120);
     int cooked_deferred{};
     for (int frame = 0; frame < 8; ++frame) {
         for (std::size_t i = 0; i < positions.size(); ++i)
@@ -1402,7 +1427,24 @@ void primitive_contracts(gpu::VulkanRenderer &renderer) {
         renderer.present_until(moment + std::chrono::milliseconds(33));
     }
     expect(cooked_deferred == 8 && pixel() == 0xff2255cc,
-        "CPU-skinned vertex replay interpolates animated decoded positions without changing material color");
+        "Skinned vertex replay interpolates animated decoded positions without changing material color");
+    // Turn the rate off with a pair pending, then reuse the frame slots.
+    // No idle callback gets to consume the pair between these flips.
+    for (int pass = 0; pass < 3; ++pass) {
+        renderer.set_frame_rate(settings::FrameRate::Fps120);
+        for (int frame = 0; frame < 3; ++frame) {
+            renderer.begin_frame();
+            renderer.submit(clear, memory);
+            renderer.submit(draw, memory);
+            expect(!renderer.present(0x04000000), "rapid flips still use the interpolated path");
+        }
+        renderer.set_frame_rate(settings::FrameRate::Fps30);
+        renderer.begin_frame();
+        renderer.submit(clear, memory);
+        renderer.submit(draw, memory);
+        renderer.present(0x04000000);
+        expect(pixel() == 0xff2255cc, "disabling interpolation drains pending geometry before frame reuse");
+    }
     renderer.pause_interpolation();
     renderer.set_frame_rate(settings::FrameRate::Fps30);
     renderer.set_frame_rate_auto(true);
@@ -6525,23 +6567,52 @@ void menu_contracts(gpu::VulkanRenderer &renderer, psprecomp::Runtime &runtime, 
         expect(static_cast<int>(settings::current().perf) == (static_cast<int>(initial_perf) + step) % 6,
             "Performance Overlay cycles through all six modes, including both compact modes");
     }
+    const auto restart_notice_visible = [] {
+        const auto *modal = ImGui::GetTopMostPopupModal();
+        return modal && std::string_view(modal->Name) == "##confirm";
+    };
+    const auto dismiss_restart_notice = [&](bool back) {
+        expect(restart_notice_visible(), "changing a GPU option opens a modal restart reminder");
+        ImGui::GetCurrentContext()->Time += 10.0;
+        frame();
+        expect(restart_notice_visible(), "the reminder stays open until dismissed");
+        if (back) {
+            ui::Layer::get().request_back();
+            frame();
+        } else {
+            activate_confirmation("OK");
+        }
+        expect(!restart_notice_visible() && ui::menu_over_game() && !ui::take_quit_request(),
+            "dismissing the reminder returns to the menu without quitting");
+    };
+    expect(!restart_notice_visible(), "ordinary video settings do not request a restart");
     const auto active_compat = renderer.gpu_compat_status();
     const auto compat_text_path = install::user_data_directory() / "gpu-compat-menu.txt";
     {
         UiTextLog log(compat_text_path);
         if (settings::overridden_by("video.gpu_compat")) {
             const auto locked_compat = settings::current().gpu_compat;
-            change_video("GPU Compatibility (restart required)", ImGuiKey_RightArrow);
+            change_video("GPU Compatibility", ImGuiKey_RightArrow);
             expect(settings::current().gpu_compat == locked_compat,
                 "explicit compatibility environment override locks its menu selector");
         } else {
-            cycle_setting("GPU Compatibility (restart required)", &settings::Settings::gpu_compat);
+            const auto original = settings::current().gpu_compat;
+            change_video("GPU Compatibility", ImGuiKey_RightArrow);
+            dismiss_restart_notice(false);
+            expect(settings::current().gpu_compat != original, "OK keeps the selected GPU compatibility mode");
+            change_video("GPU Compatibility", ImGuiKey_LeftArrow);
+            dismiss_restart_notice(true);
+            expect(settings::current().gpu_compat == original, "Back keeps the restored GPU compatibility mode");
         }
     }
     std::ifstream compat_text_input(compat_text_path);
     const std::string compat_text{std::istreambuf_iterator<char>(compat_text_input), std::istreambuf_iterator<char>()};
     // Custom row captions use DrawList::AddText rather than ImGui text logging.
-    // The annotated ID is exercised by the mode changes above; log the real footer.
+    // The mode changes exercise the row ID. Log the real footer and restart notice.
+    const bool compat_editable = !settings::overridden_by("video.gpu_compat");
+    expect(!restart_notice_visible() &&
+            (compat_text.find("the next time you start Yakumo") != std::string::npos) == compat_editable,
+        "only a manual change to GPU Compatibility requests a restart");
     expect(compat_text.find("Changes apply after restarting Yakumo") != std::string::npos &&
             compat_text.find("May lower FPS or cause stuttering") != std::string::npos &&
             compat_text.find("Active now: " + active_compat) != std::string::npos,
@@ -6589,6 +6660,16 @@ void menu_contracts(gpu::VulkanRenderer &renderer, psprecomp::Runtime &runtime, 
             renderer.target_size() == std::array<std::uint32_t, 2>{480, 272},
         "resolution menu restores native offscreen target dimensions");
     const auto before_video_reset = settings::current();
+    const bool gpu_path = renderer.gpu_interpolation_enabled();
+    change_video("GPU Interpolation (Experimental)", ImGuiKey_Space);
+    expect(settings::current().gpu_interpolation && !settings::current().async_match &&
+            renderer.gpu_interpolation_enabled() == gpu_path,
+        "GPU interpolation saves a choice without replacing the running shader");
+    dismiss_restart_notice(false);
+    change_video("Async Frame Matching (Experimental)", ImGuiKey_Space);
+    expect(!restart_notice_visible(), "live frame matching changes do not request a restart");
+    expect(settings::current().async_match && renderer.async_match_enabled() == !active_compat.starts_with("On"),
+        "async matching takes effect immediately unless compatibility mode is active");
     settings::current().sharp_screen = !settings::defaults().sharp_screen;
     settings::current().sharp_textures = !settings::defaults().sharp_textures;
     settings::current().aspect = settings::Aspect::Stretch;
@@ -6620,8 +6701,12 @@ void menu_contracts(gpu::VulkanRenderer &renderer, psprecomp::Runtime &runtime, 
             settings::current().anisotropy == 2 && settings::current().contact_shadows && settings::current().fxaa,
         "display and graphics options update the active settings");
     change_video("Restore Video Defaults", ImGuiKey_Space);
+    expect(!restart_notice_visible(), "restoring video defaults does not trigger a manual GPU change notice");
     const auto &video_defaults = settings::defaults();
     const auto &reset_video = settings::current();
+    expect(!reset_video.gpu_interpolation && !reset_video.async_match && !renderer.async_match_enabled() &&
+            renderer.gpu_interpolation_enabled() == gpu_path,
+        "video reset clears both experiments and keeps the loaded shader until restart");
     expect(!reset_video.color_correction && !reset_video.fxaa && !reset_video.contact_shadows &&
             reset_video.brightness == 100 && reset_video.anisotropy == 1 &&
             reset_video.color_preset == settings::ColorPreset::Default && reset_video.color_strength == 75 &&
@@ -8381,6 +8466,16 @@ int run_contracts(int scripts) {
         return failures ? 1 : 0;
     }
     if (scripts == 4) {
+        if (const char *gpu = std::getenv("MHP3RD_GPU_INTERPOLATION"))
+            expect(settings::overridden_by("video.gpu_interpolation") &&
+                    settings::current().gpu_interpolation == (std::string_view(gpu) == "1"),
+                "GPU interpolation environment override sets and locks the saved option");
+        if (const char *async = std::getenv("MHP3RD_ASYNC_MATCH"))
+            expect(settings::overridden_by("video.async_match") &&
+                    settings::current().async_match == (std::string_view(async) == "1") &&
+                    renderer.async_match_enabled() ==
+                        (settings::current().async_match && !renderer.gpu_compat_status().starts_with("On")),
+                "matching honors both the environment override and active compatibility mode");
         primitive_contracts(renderer);
         opaque_alpha_contracts(renderer);
         renderer.shutdown();

@@ -288,4 +288,39 @@ struct RigidMotion {
 [[nodiscard]] Matrix blend_eye(const Matrix &older, const Matrix &newer, const RigidMotion &camera,
     const Matrix &camera_at_t, float t, bool stable_turns = true) noexcept;
 
+struct EyeMotion {
+    Matrix from, to;
+    bool fixed{}, follows{};
+    EyeMotion(const Matrix &older, const Matrix &newer, const RigidMotion &camera) noexcept;
+    [[nodiscard]] Matrix at(const Matrix &camera_at_t, float t, bool stable_turns) const noexcept;
+};
+
+// Shared by the intermediate presents of one source pair. The displayed
+// groups are visited in draw order. Only changes of eye transform need a
+// pair of matrices, even when thousands of draws share the same camera.
+class ReplayPlan {
+public:
+    struct Step {
+        std::uint32_t member{};
+        std::int32_t partner{-1};
+        bool projection{}, world{}, eye{}, follow{}, texture_swap{};
+    };
+
+    void clear() noexcept;
+    void begin(bool cache) noexcept;
+    [[nodiscard]] Step next(std::uint32_t first, std::uint32_t count, const Matching &matching,
+        const std::vector<DrawSummary> &older, const std::vector<DrawSummary> &newer, bool follow_unmatched,
+        bool stable_layers = true);
+    [[nodiscard]] Matrix eye_at(const DrawSummary &from, const DrawSummary &to, const RigidMotion &camera,
+        const Matrix &camera_at_t, float t, bool stable_turns);
+    [[nodiscard]] bool reusing() const noexcept { return cache_ && !steps_.empty() && step_ == 0; }
+
+private:
+    std::vector<Step> steps_;
+    std::vector<EyeMotion> eyes_;
+    Step previous_{};
+    std::size_t step_{}, eye_{};
+    bool cache_{};
+};
+
 } // namespace mhp3rd::gpu::interpolation

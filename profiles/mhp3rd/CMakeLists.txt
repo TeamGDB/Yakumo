@@ -106,6 +106,7 @@ if(MHP3RD_RENDERER)
         set(MHP3RD_SHADER_INC "${CMAKE_CURRENT_BINARY_DIR}/generated_shaders/ge_shaders.inc")
         set(MHP3RD_SHADERS
             "kGeVertexShader=${MHP3RD_PROFILE_DIR}/host/gpu/shaders/ge.vert"
+            "kGeBlendVertexShader=GE_BLEND_VERTICES@${MHP3RD_PROFILE_DIR}/host/gpu/shaders/ge.vert"
             "kGeRawVertexShader=GE_RAW_VERTICES@${MHP3RD_PROFILE_DIR}/host/gpu/shaders/ge.vert"
             "kGeCheckVertexShader=GE_RAW_VERTICES,GE_CHECK_DECODE@${MHP3RD_PROFILE_DIR}/host/gpu/shaders/ge.vert"
             "kGeFragmentShader=${MHP3RD_PROFILE_DIR}/host/gpu/shaders/ge.frag"
@@ -1328,6 +1329,19 @@ if(MHP3RD_RENDERER_TESTS)
             ENVIRONMENT "MHP3RD_GPU_COMPAT=off;MHP3RD_GPU_SELFTEST=fail")
         set_tests_properties(mhp3rd_gpu_compat_notice_silent PROPERTIES
             ENVIRONMENT "MHP3RD_GPU_COMPAT=on;MHP3RD_NO_GPU_COMPAT_NOTICE=1")
+        # Run decoded skinned geometry through the optional second-pose fetch.
+        add_custom_target(mhp3rd_renderer_gpu_interpolation_tests DEPENDS mhp3rd_renderer_ui_tests)
+        add_test(NAME mhp3rd_renderer_gpu_interpolation_tests COMMAND mhp3rd_renderer_ui_tests --primitives)
+        set_tests_properties(mhp3rd_renderer_gpu_interpolation_tests PROPERTIES
+            TIMEOUT 90 ENVIRONMENT "MHP3RD_GPU_INTERPOLATION=1;MHP3RD_GPU_COMPAT=off")
+        foreach(mode IN ITEMS async_match serial_replay)
+            add_custom_target(mhp3rd_renderer_${mode}_tests DEPENDS mhp3rd_renderer_ui_tests)
+            add_test(NAME mhp3rd_renderer_${mode}_tests COMMAND mhp3rd_renderer_ui_tests --primitives)
+        endforeach()
+        set_tests_properties(mhp3rd_renderer_async_match_tests PROPERTIES
+            TIMEOUT 90 ENVIRONMENT "MHP3RD_ASYNC_MATCH=1;MHP3RD_GPU_COMPAT=off;MHP3RD_GPU_INTERPOLATION=1")
+        set_tests_properties(mhp3rd_renderer_serial_replay_tests PROPERTIES
+            TIMEOUT 90 ENVIRONMENT "MHP3RD_ASYNC_MATCH=0;MHP3RD_NO_2D_BATCH=1;MHP3RD_NO_EARLY_SUBMIT=1;MHP3RD_NO_FINE_PACING=1")
         # Keep the narrow alpha rollback equivalent on public primitive buffers.
         add_custom_target(mhp3rd_renderer_trivial_alpha_legacy_tests DEPENDS mhp3rd_renderer_ui_tests)
         add_test(NAME mhp3rd_renderer_trivial_alpha_legacy_tests

@@ -44,6 +44,24 @@ void test_android() {
     check(android.fast_loading, "a phone loads fast too");
 }
 
+void test_interpolation_switches() {
+    for (const Settings &s : {defaults_for(Platform::Desktop), defaults_for(Platform::Android), from_entries({}),
+             from_entries({{"video.gpu_interpolation", "bad"}, {"video.async_match", "2"}})})
+        check(!s.gpu_interpolation && !s.async_match, "experimental interpolation is opt-in on every platform");
+    for (bool gpu : {false, true}) {
+        for (bool async : {false, true}) {
+            const auto s = from_entries(
+                {{"video.gpu_interpolation", gpu ? "on" : "off"}, {"video.async_match", async ? "true" : "false"}});
+            const auto saved = to_entries(s);
+            const auto restored = from_entries(saved);
+            check(saved.at("video.gpu_interpolation") == (gpu ? "1" : "0") &&
+                    saved.at("video.async_match") == (async ? "1" : "0") && restored.gpu_interpolation == gpu &&
+                    restored.async_match == async,
+                "GPU interpolation and async frame matching persist independently");
+        }
+    }
+}
+
 void test_translation_language() {
     check(Settings{}.language == "original" && defaults_for(Platform::Desktop).language == "original" &&
             defaults_for(Platform::Android).language == "original" && from_entries({}).language == "original",
@@ -603,6 +621,7 @@ int main() {
     test_layered_armor();
     test_desktop_is_the_declared_defaults();
     test_android();
+    test_interpolation_switches();
     test_this_build();
     for (const auto *name : {"default", "low", "medium", "high", "ultra"}) {
         const auto selected = from_entries({{"video.shadows", name}});

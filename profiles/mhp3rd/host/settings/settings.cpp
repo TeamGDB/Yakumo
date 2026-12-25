@@ -368,6 +368,14 @@ const std::vector<Field> &fields() {
                 if (kGpuCompats.parse(t, s.gpu_compat)) return;
                 if (parse_bool(t, on)) s.gpu_compat = on ? GpuCompat::On : GpuCompat::Off;
             }},
+        {"video.gpu_interpolation", "MHP3RD_GPU_INTERPOLATION",
+            [](Settings &s, const std::string &t) { return parse_bool(t, s.gpu_interpolation); },
+            [](const Settings &s) { return std::string(s.gpu_interpolation ? "1" : "0"); },
+            [](Settings &s, const char *t) { s.gpu_interpolation = std::strcmp(t, "1") == 0; }},
+        {"video.async_match", "MHP3RD_ASYNC_MATCH",
+            [](Settings &s, const std::string &t) { return parse_bool(t, s.async_match); },
+            [](const Settings &s) { return std::string(s.async_match ? "1" : "0"); },
+            [](Settings &s, const char *t) { s.async_match = std::strcmp(t, "1") == 0; }},
         {"text.font", "MHP3RD_FONT",
             [](Settings &s, const std::string &t) {
                 s.font = t;
