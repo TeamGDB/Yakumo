@@ -665,6 +665,26 @@ Windows x64, source commit `e7b96c5` (`sound-settings`, based on `c40b979`):
 - The user also confirmed that the controls work and both volume levels change during gameplay.
 - Original Options screen round trips, save/restart persistence of these levels, and other platforms were not checked in this pass. No coverage percentage was measured on Windows.
 
+## Interpolation investigation (#344, #197; 2026-10-21)
+
+Windows x64, Vulkan, early work on PR #346
+based on `90b66a6`, before the HUD changes.
+
+- The reporter tentatively no longer observes the hunter blinking during sharp
+  direction reversals after the skinned-turn guard. An affine-only fix had not
+  resolved the gameplay blink.
+- Amatsu's opening cutscene looks smooth at 30 FPS. At 120 FPS the model still
+  jitters with normal instance matching, with nearest-instance matching disabled,
+  and with `MHP3RD_INTERPOLATION_SKIN_MOTION_GUARD=1`. Combat appeared smooth in
+  an earlier manual check, but that observation is tentative.
+- The skin-motion experiment detects large centroid steps but did not resolve
+  the reported cutscene artifact. It remains off by default and may hold
+  legitimate fast animation; it is not a verified Amatsu fix.
+- The Windows Release build, all five relevant interpolation/GE/render/UI test
+  suites and the pinned formatter passed. Synthetic regressions cover sharp
+  transforms, camera compensation, the optional pose guard and invalid inputs.
+  Native coverage, other platforms, and original/intermediate cutscene replay
+  pixel comparisons were not measured in this pass.
 
 ## Quest HUD development check (2026-10-21)
 
@@ -1192,3 +1212,34 @@ The merged code:
 
 The captures of every run show the fight drawn normally. Not run on this code:
 the Snapdragon 8 Gen 3 tablet and the Steam Deck.
+
+## Fast skinned motion in Amatsu's introduction (2026-12-20)
+
+Windows x64, Vulkan, local Release build based on PR #346 and main at
+`1d461e1`. The tester reported that the introductory flyby appeared smooth
+at the 120 FPS setting (#197, #344).
+
+- The earlier trace showed 108 frame pairs in the continuous shot where
+  all 267 skinned groups held the old pose. Relative travel just over
+  120 units triggered the instance guard. In the new trace, no pair in
+  that shot rejected the entire actor. The following 41.84 degree shot
+  change still triggered a camera cut. The centroid experiment was off.
+- Interpolation, GE state, render, renderer UI and touch UI suites passed.
+  Other platforms and a new manual sharp-turn comparison were not
+  checked. Native coverage was not measured.
+
+## Fast monster movements in combat (2026-12-20)
+
+Windows x64, Vulkan, local build based on PR #346 and main at `1d461e1`,
+with the 120 FPS setting, a physical XInput controller and per-frame
+interpolation tracing (#304).
+
+- The tester reported smooth Uragaan rolls and no visible stutter during
+  Sand Barioth's jumps and tornado attacks. The specific roll described
+  in the report and the exact landing pounce were not confirmed. Regular
+  Barioth was not tested.
+- In the Sand Barioth encounter, the motion guard still rejected about
+  960 non-shared draw pairs per frame in several runs, including 24
+  consecutive game frames without a camera cut. These are scene-wide
+  counts. The trace cannot identify the actor or attack responsible.
+  The original issue remains unverified for those specific moves.
