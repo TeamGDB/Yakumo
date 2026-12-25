@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace mhp3rd::gpu::interpolation {
 namespace {
@@ -12,9 +13,23 @@ float length3(const float *v) noexcept {
     return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 }
 
+// The squared distance between where the camera's motion `c` takes the older
+// draw and where the newer one is, in eye space.
+float distance_squared(const Matrix &c, const DrawSummary &from, const DrawSummary &to) noexcept {
+    const std::array<float, 3> before = from.prepared ? from.eye_translation : Matcher::eye_translation_of(from);
+    const std::array<float, 3> after = to.prepared ? to.eye_translation : Matcher::eye_translation_of(to);
+    float sum = 0.0f;
+    for (std::size_t row = 0; row < 3u; ++row) {
+        const float d =
+            after[row] - (c[row] * before[0] + c[4u + row] * before[1] + c[8u + row] * before[2] + c[12u + row]);
+        sum += d * d;
+    }
+    return sum;
+}
+
 } // namespace
 
-DrawSummary summarize(const DrawCall &call, bool projected_shadow) {
+DrawSummary summarize(const DrawCall &call, bool projected_shadow, bool measure_skin_position) {
     DrawSummary draw{};
     // A shadow's original foot strip can live in alternating guest buffers. Its
     // atlas persists; the matcher separates actors sharing it by their positions.
@@ -37,6 +52,25 @@ DrawSummary summarize(const DrawCall &call, bool projected_shadow) {
     draw.key_hash = Matcher::hash_of(draw);
     draw.eye_translation = Matcher::eye_translation_of(draw);
     draw.prepared = true;
+    if (measure_skin_position && draw.skinned && call.raw_vertices == nullptr && !call.vertices.empty()) {
+        const std::size_t count = call.indices.empty() ? call.vertices.size() : call.indices.size();
+        std::array<double, 3> sum{};
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::size_t index = call.indices.empty() ? i : call.indices[i];
+            if (index >= call.vertices.size()) return draw;
+            const auto &position = call.vertices[index].position;
+            for (std::size_t axis = 0; axis < 3u; ++axis) sum[axis] += position[axis];
+        }
+        const Matrix eye = multiply(draw.view, draw.world);
+        for (std::size_t row = 0; row < 3u; ++row) {
+            double position = eye[12u + row];
+            for (std::size_t axis = 0; axis < 3u; ++axis)
+                position += eye[axis * 4u + row] * (sum[axis] / static_cast<double>(count));
+            draw.skin_position[row] = static_cast<float>(position);
+            if (!std::isfinite(draw.skin_position[row])) return draw;
+        }
+        draw.skin_position_valid = true;
+    }
     return draw;
 }
 
@@ -153,11 +187,9 @@ const Matching &Matcher::match(
     // a scene stands still, so the median over the matched draws is the
     // camera's turn and move, and characters moving on their own do not
     // count. A sample of up to 256 pairs spread over the frame is enough.
-    struct Sample {
-        float turn;
-        Matrix motion;
-    };
-    std::vector<Sample> samples;
+    auto &samples = camera_samples_;
+    samples.clear();
+    std::size_t rigid_samples = 0u;
     const std::size_t stride = std::max<std::size_t>(1u, out.matched / 256u);
     std::size_t seen = 0u;
     for (std::size_t i = 0; i < older.size(); ++i) {
@@ -170,12 +202,18 @@ const Matching &Matcher::match(
         const Matrix motion = multiply(multiply(to.view, to.world), before_inverse);
         Matrix identity{};
         identity[0] = identity[5] = identity[10] = identity[15] = 1.0f;
-        samples.push_back({rotation_angle_degrees(identity, motion), motion});
+        samples.push_back({rotation_angle_degrees(identity, motion), motion, from.skinned});
+        if (!from.skinned) ++rigid_samples;
     }
     if (!samples.empty()) {
+        // The same turn can come from scenery and a fast actor with very
+        // different translations. Do not let a tie pick the actor as the
+        // camera when rigid draws account for most of the sample.
+        if (thresholds.coherent_skin_motion && rigid_samples * 2u > samples.size() && rigid_samples < samples.size())
+            std::erase_if(samples, [](const CameraSample &sample) { return sample.skinned; });
         const auto middle = samples.begin() + static_cast<std::ptrdiff_t>(samples.size() / 2u);
-        std::nth_element(
-            samples.begin(), middle, samples.end(), [](const Sample &a, const Sample &b) { return a.turn < b.turn; });
+        std::nth_element(samples.begin(), middle, samples.end(),
+            [](const CameraSample &a, const CameraSample &b) { return a.turn < b.turn; });
         out.camera_found = true;
         out.camera_angle_degrees = middle->turn;
         out.camera = middle->motion;
@@ -187,26 +225,76 @@ const Matching &Matcher::match(
 
     // Each pair's own motion: where the camera's motion would have taken the
     // older draw against where the newer one is, in eye space.
-    if (out.camera_found && thresholds.max_own_motion > 0.0f) {
+    if (out.camera_found &&
+        (thresholds.max_own_motion > 0.0f || thresholds.max_skinned_angle_degrees > 0.0f ||
+            thresholds.max_skinned_pose_motion > 0.0f)) {
         const Matrix &c = out.camera;
-        // Only the translation column of view times world is used; summarize()
+        std::size_t skin_end = 0u;
+        bool abrupt = false;
+        bool coherent = false;
+        float distance = 0.0f;
+        // The distance guard only needs the translation column; summarize()
         // stores it (eye_translation_of, the same sums as multiply()).
         for (std::size_t i = 0; i < older.size(); ++i) {
             const std::int32_t partner = out.newer_of[i];
             if (partner < 0) continue;
             const DrawSummary &from = older[i];
             const DrawSummary &to = newer[static_cast<std::size_t>(partner)];
-            const std::array<float, 3> before_column = from.prepared ? from.eye_translation : eye_translation_of(from);
-            const std::array<float, 3> after_column = to.prepared ? to.eye_translation : eye_translation_of(to);
-            float distance = 0.0f;
-            for (std::size_t row = 0; row < 3u; ++row) {
-                const float predicted = c[row] * before_column[0] + c[4u + row] * before_column[1] +
-                    c[8u + row] * before_column[2] + c[12u + row];
-                const float d = after_column[row] - predicted;
-                distance += d * d;
+            if (i >= skin_end) {
+                distance = std::sqrt(distance_squared(c, from, to));
+                abrupt = coherent = false;
+                if (from.skinned && to.skinned) {
+                    // A character is drawn in many pieces. Test its root turn
+                    // once per run; each piece still keeps its own pose check.
+                    if (thresholds.max_skinned_angle_degrees > 0.0f) {
+                        const Matrix predicted = multiply(c, multiply(from.view, from.world));
+                        abrupt = rotation_angle_degrees(predicted, multiply(to.view, to.world)) >
+                            thresholds.max_skinned_angle_degrees;
+                    }
+                    const auto same_root = [](const DrawSummary &a, const DrawSummary &b) {
+                        return b.skinned && std::memcmp(a.world.data(), b.world.data(), sizeof(Matrix)) == 0 &&
+                            std::memcmp(a.view.data(), b.view.data(), sizeof(Matrix)) == 0;
+                    };
+                    skin_end = i + 1;
+                    while (skin_end < older.size() && out.newer_of[skin_end] >= 0 && same_root(from, older[skin_end]) &&
+                        same_root(to, newer[static_cast<std::size_t>(out.newer_of[skin_end])]))
+                        ++skin_end;
+                    coherent = thresholds.coherent_skin_motion && skin_end > i + 1;
+                }
             }
-            distance = std::sqrt(distance);
-            if (distance > thresholds.max_own_motion) {
+            if (abrupt) {
+                out.newer_of[i] = Matching::kFollowCamera;
+                ++out.rejected_turns;
+                continue;
+            }
+            if (thresholds.max_skinned_pose_motion > 0.0f && from.skin_position_valid && to.skin_position_valid) {
+                float squared = 0.0f;
+                for (std::size_t row = 0; row < 3u; ++row) {
+                    const float predicted = c[row] * from.skin_position[0] + c[4u + row] * from.skin_position[1] +
+                        c[8u + row] * from.skin_position[2] + c[12u + row];
+                    const float d = to.skin_position[row] - predicted;
+                    squared += d * d;
+                }
+                const float motion = std::sqrt(squared);
+                out.max_skinned_motion = std::max(out.max_skinned_motion, motion);
+                if (motion > thresholds.max_skinned_pose_motion) {
+                    out.newer_of[i] = Matching::kFollowCamera;
+                    ++out.rejected_poses;
+                    continue;
+                }
+            }
+            if (thresholds.max_own_motion > 0.0f && distance > thresholds.max_own_motion) {
+                // Fast actors can pass the instance limit for many frames
+                // (Amatsu's intro). Only trust unambiguous parts of a common
+                // root, and keep holding teleports and reused mesh instances.
+                // Sand Barioth combat showed sustained steps of 182-195 units.
+                if (coherent && distance <= thresholds.max_coherent_skin_motion && shared_[i] == 0u &&
+                    slots_[static_cast<std::size_t>(older_slot_[i])].older_count == 1u) {
+                    ++out.fast_skin_pairs;
+                    if (distance > 180.0f) ++out.extended_skin_pairs;
+                    out.max_own_motion = std::max(out.max_own_motion, distance);
+                    continue;
+                }
                 out.newer_of[i] = Matching::kFollowCamera;
                 ++out.rejected;
                 out.max_rejected_motion = std::max(out.max_rejected_motion, distance);
@@ -251,20 +339,6 @@ namespace {
 // How far a pair of instances may be apart, once the camera's motion is taken
 // out, and still count as standing still: a unit, squared.
 constexpr float kStillSquared = 1.0f;
-
-// The squared distance between where the camera's motion `c` takes the older
-// draw and where the newer one is, in eye space.
-float distance_squared(const Matrix &c, const DrawSummary &from, const DrawSummary &to) noexcept {
-    const std::array<float, 3> before = from.prepared ? from.eye_translation : Matcher::eye_translation_of(from);
-    const std::array<float, 3> after = to.prepared ? to.eye_translation : Matcher::eye_translation_of(to);
-    float sum = 0.0f;
-    for (std::size_t row = 0; row < 3u; ++row) {
-        const float d =
-            after[row] - (c[row] * before[0] + c[4u + row] * before[1] + c[8u + row] * before[2] + c[12u + row]);
-        sum += d * d;
-    }
-    return sum;
-}
 
 } // namespace
 
@@ -340,16 +414,59 @@ void Matcher::pair_nearest_instances(
     }
 }
 
-Matrix blend_affine(const Matrix &a, const Matrix &b, float t) noexcept {
+Matrix blend_affine(const Matrix &a, const Matrix &b, float t, bool stable_turns) noexcept {
+    if (t == 0.0f) return a;
+    if (t == 1.0f) return b;
     Matrix out = blend_linear(a, b, t);
+    std::array<float, 3> from_lengths{}, to_lengths{}, wanted_lengths{};
+    bool sharp = false;
     for (std::uint32_t column = 0; column < 3u; ++column) {
-        float *axis = out.data() + column * 4u;
+        const std::size_t at = column * 4u;
+        const float from = length3(a.data() + at), to = length3(b.data() + at);
+        from_lengths[column] = from;
+        to_lengths[column] = to;
+        wanted_lengths[column] = from * (1.0f - t) + to * t;
+        const float alignment = a[at] * b[at] + a[at + 1u] * b[at + 1u] + a[at + 2u] * b[at + 2u];
+        sharp = sharp || alignment < 0.5f * from * to;
+        float *axis = out.data() + at;
         const float length = length3(axis);
         if (length < 1e-12f) continue;
-        const float wanted = length3(a.data() + column * 4u) * (1.0f - t) + length3(b.data() + column * 4u) * t;
-        const float scale = wanted / length;
+        const float scale = wanted_lengths[column] / length;
         for (std::uint32_t row = 0; row < 3u; ++row) axis[row] *= scale;
     }
+    if (!stable_turns || !sharp) return out;
+
+    // Opposing basis vectors cancel in a linear blend. Turn the whole basis
+    // along its rotation instead, keeping translation and each scale linear.
+    // Small changes retain the existing inexpensive normalized blend.
+    Matrix before{}, after{};
+    before[15] = after[15] = 1.0f;
+    for (std::size_t column = 0; column < 3u; ++column) {
+        const float from = from_lengths[column], to = to_lengths[column];
+        if (!(from > 1e-12f && to > 1e-12f) || !std::isfinite(from) || !std::isfinite(to)) return out;
+        for (std::size_t row = 0; row < 3u; ++row) {
+            const std::size_t at = column * 4u + row;
+            before[at] = a[at] / from;
+            after[at] = b[at] / to;
+        }
+    }
+    Matrix inverse{};
+    if (!affine_inverse(before, inverse)) return out;
+    const Matrix relative = multiply(after, inverse);
+    const RigidMotion turn = rigid_motion(relative);
+    if (!turn.valid) return out;
+    const Matrix whole = rigid_at(turn, 1.0f);
+    // A change of handedness or shear is not a rotation. Preserve the old
+    // blend for these rather than replacing it with a different transform.
+    for (std::size_t column = 0; column < 3u; ++column)
+        for (std::size_t row = 0; row < 3u; ++row) {
+            const std::size_t at = column * 4u + row;
+            if (std::fabs(whole[at] - relative[at]) > 1e-3f) return out;
+        }
+    const Matrix rotated = multiply(rigid_at(turn, t), before);
+    for (std::size_t column = 0; column < 3u; ++column)
+        for (std::size_t row = 0; row < 3u; ++row)
+            out[column * 4u + row] = rotated[column * 4u + row] * wanted_lengths[column];
     return out;
 }
 
@@ -531,13 +648,14 @@ Matrix rigid_at(const RigidMotion &motion, float t) noexcept {
     return out;
 }
 
-Matrix blend_eye(const Matrix &older, const Matrix &newer, const RigidMotion &camera, float t) noexcept {
+Matrix blend_eye(const Matrix &older, const Matrix &newer, const RigidMotion &camera, const Matrix &camera_at_t,
+    float t, bool stable_turns) noexcept {
     if (older == newer) return older;
-    if (!camera.valid) return blend_affine(older, newer, t);
+    if (!camera.valid) return blend_affine(older, newer, t, stable_turns);
     // The newer transform as the older camera would have seen it, then the
     // camera's own motion a fraction of the way.
     const Matrix own = multiply(camera.inverse, newer);
-    return multiply(rigid_at(camera, t), blend_affine(older, own, t));
+    return multiply(camera_at_t, blend_affine(older, own, t, stable_turns));
 }
 
 } // namespace mhp3rd::gpu::interpolation
