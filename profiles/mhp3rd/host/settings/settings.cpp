@@ -475,6 +475,9 @@ const std::vector<Field> &fields() {
             [](Settings &s, const char *t) { s.lock_on = variable_flag(t); }},
         BOOL_FIELD("input.lock_on_marker", lock_on_marker),
         BOOL_FIELD("qol.damage_numbers", damage_numbers),
+        hud_field(
+            "qol.damage_number_scale", [](Settings &s) -> float & { return s.damage_number_scale; },
+            [](const Settings &s) { return s.damage_number_scale; }, 0.5f, 2.f),
         {"qol.monster_hp", nullptr,
             [](Settings &s, const std::string &t) {
                 if (t == "off" || t == "0")
@@ -496,6 +499,9 @@ const std::vector<Field> &fields() {
         hud_field(
             "qol.monster_hp_scale", [](Settings &s) -> float & { return s.monster_hp_scale; },
             [](const Settings &s) { return s.monster_hp_scale; }, 0.5f, 2.f),
+        hud_field(
+            "qol.monster_hp_opacity", [](Settings &s) -> float & { return s.monster_hp_opacity; },
+            [](const Settings &s) { return s.monster_hp_opacity; }, 0.1f, 1.f),
         hud_field(
             "qol.monster_hp_x", [](Settings &s) -> float & { return s.monster_hp_x; },
             [](const Settings &s) { return s.monster_hp_x; }, 0.f, 1.f),

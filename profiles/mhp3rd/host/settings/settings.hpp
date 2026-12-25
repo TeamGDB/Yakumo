@@ -103,11 +103,13 @@ struct Settings {
 
     // Optional quest information; the original game remains the default.
     bool damage_numbers{};
+    float damage_number_scale{1.0f};
     MonsterHp monster_hp{MonsterHp::Off};
     // Fractions of the free space inside the game picture, for the whole HP stack.
     float monster_hp_x{0.5f};
     float monster_hp_y{};
     float monster_hp_scale{1.0f}; // the whole panel, including text and bars
+    float monster_hp_opacity{1.0f};
 
     // Audio
     std::uint32_t volume{100u}; // percent

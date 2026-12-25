@@ -37,6 +37,11 @@ void draw_bars(
     const game::Ram &ram, const std::vector<game::combat::Monster> &monsters, const combat_layout::Stack &stack) {
     if (stack.font <= 0.f) return;
     auto *draw = ImGui::GetBackgroundDrawList();
+    const float opacity = settings::current().monster_hp_opacity;
+    const ImU32 backdrop = ImGui::GetColorU32(colors::kBackdrop, opacity);
+    const ImU32 text_color = ImGui::GetColorU32(colors::kText, opacity);
+    const ImU32 track_color = ImGui::GetColorU32(colors::kTextDisabled, opacity);
+    const ImU32 fill_color = ImGui::GetColorU32(colors::kAccent, opacity);
     const auto &bounds = stack.bounds;
     const float x = bounds.x, width = bounds.width, size = stack.font, padding = size * 0.4f;
     float y = bounds.y;
@@ -45,20 +50,19 @@ void draw_bars(
         if (name.empty()) name = "Monster";
         char health[48];
         std::snprintf(health, sizeof(health), "%d / %d", monster.health, monster.maximum);
-        draw->AddRectFilled({x, y}, {x + width, y + stack.row}, colors::kBackdrop, padding);
+        draw->AddRectFilled({x, y}, {x + width, y + stack.row}, backdrop, padding);
         const float health_width = ImGui::GetFont()->CalcTextSizeA(size, width, 0.f, health).x;
         draw->PushClipRect({x + padding, y}, {x + width - padding - health_width - padding, y + size * 1.4f}, true);
-        draw->AddText(ImGui::GetFont(), size, {x + padding, y + padding * 0.5f}, colors::kText, name.c_str());
+        draw->AddText(ImGui::GetFont(), size, {x + padding, y + padding * 0.5f}, text_color, name.c_str());
         draw->PopClipRect();
         draw->AddText(
-            ImGui::GetFont(), size, {x + width - padding - health_width, y + padding * 0.5f}, colors::kText, health);
+            ImGui::GetFont(), size, {x + width - padding - health_width, y + padding * 0.5f}, text_color, health);
         const float top = y + stack.row - padding * 1.3f, track = width - 2.f * padding;
-        draw->AddRectFilled(
-            {x + padding, top}, {x + width - padding, top + padding * 0.7f}, colors::kTextDisabled, 2.f);
+        draw->AddRectFilled({x + padding, top}, {x + width - padding, top + padding * 0.7f}, track_color, 2.f);
         draw->AddRectFilled({x + padding, top},
             {x + padding + track * static_cast<float>(monster.health) / std::max(1, monster.maximum),
                 top + padding * 0.7f},
-            colors::kAccent, 2.f);
+            fill_color, 2.f);
         y += stack.row + stack.gap;
     }
 }
@@ -70,9 +74,11 @@ void draw_combat_overlay() {
     game::read([](const game::Ram &ram) {
         const auto picture = Layer::get().renderer().game_picture();
         const ImVec2 screen = ImGui::GetIO().DisplaySize;
-        const float size = Layer::get().font_size() * 0.65f;
+        const auto &s = settings::current();
         auto *draw = ImGui::GetBackgroundDrawList();
-        if (settings::current().damage_numbers) {
+        if (s.damage_numbers) {
+            const float base_font = Layer::get().font_size() * 0.65f * 1.35f;
+            const float font = base_font * s.damage_number_scale;
             const auto now = game::combat::damage_clock_us();
             const ImVec2 clip_min{picture[0] * screen.x, picture[1] * screen.y};
             const ImVec2 clip_max{(picture[0] + picture[2]) * screen.x, (picture[1] + picture[3]) * screen.y};
@@ -82,13 +88,12 @@ void draw_combat_overlay() {
                 const auto at = game::combat::project_damage(ram, number.position);
                 if (!at) continue;
                 const float age = static_cast<float>(now - number.born) / game::combat::kNumberLifetimeUs;
-                const float font = size * 1.35f;
                 char text[16];
                 std::snprintf(text, sizeof(text), "%d", number.amount);
                 const float text_width = ImGui::GetFont()->CalcTextSizeA(font, 10000.f, 0.f, text).x;
                 const ImVec2 point{(picture[0] + (*at)[0] * picture[2]) * screen.x - text_width * 0.5f +
                         (static_cast<int>(number.lane) - 2) * font * 0.65f,
-                    (picture[1] + (*at)[1] * picture[3]) * screen.y - age * font * 2.5f};
+                    (picture[1] + (*at)[1] * picture[3]) * screen.y - age * base_font * 2.5f};
                 const int alpha = static_cast<int>(255.f * std::min(1.f, (1.f - age) * 4.f));
                 for (const ImVec2 offset : {ImVec2{-1, -1}, ImVec2{1, -1}, ImVec2{-1, 1}, ImVec2{1, 1}})
                     draw->AddText(ImGui::GetFont(), font, {point.x + offset.x, point.y + offset.y},
@@ -97,9 +102,9 @@ void draw_combat_overlay() {
             }
             draw->PopClipRect();
         }
-        if (settings::current().monster_hp == settings::MonsterHp::Off) return;
+        if (s.monster_hp == settings::MonsterHp::Off) return;
         auto monsters = game::combat::visible_monsters(
-            game::combat::read_monsters(ram), settings::current().monster_hp == settings::MonsterHp::Large);
+            game::combat::read_monsters(ram), s.monster_hp == settings::MonsterHp::Large);
         draw_bars(ram, monsters, placement(monsters.size()));
     });
 }
@@ -164,6 +169,10 @@ void hp_layout_editor_frame(bool back) {
     ImGui::Begin("##hp_layout_editor", nullptr,
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
             ImGuiWindowFlags_AlwaysAutoResize | (dragging ? ImGuiWindowFlags_NoInputs : 0));
+    if (dragging)
+        stop_scroll_motion();
+    else
+        touch_scroll();
     if (editor.focus) {
         focus_next_row();
         editor.focus = false;
@@ -187,6 +196,12 @@ void hp_layout_editor_frame(bool back) {
         s.monster_hp_scale = static_cast<float>(scale) / 100.f;
         settings::save();
     }
+    int opacity = static_cast<int>(std::lround(s.monster_hp_opacity * 100.f));
+    if (slider_row("Panel Opacity", opacity, 10, 100, 5, "%d%%",
+            {dragging, {}, "Adjusts the opacity of the HP panel background, text and bars together."})) {
+        s.monster_hp_opacity = static_cast<float>(opacity) / 100.f;
+        settings::save();
+    }
     int x = static_cast<int>(std::lround(s.monster_hp_x * 100.f));
     int y = static_cast<int>(std::lround(s.monster_hp_y * 100.f));
     if (slider_row("Horizontal Position", x, 0, 100, 1, "%d%%", rows)) {
@@ -201,6 +216,7 @@ void hp_layout_editor_frame(bool back) {
         s.monster_hp_x = settings::defaults().monster_hp_x;
         s.monster_hp_y = settings::defaults().monster_hp_y;
         s.monster_hp_scale = settings::defaults().monster_hp_scale;
+        s.monster_hp_opacity = settings::defaults().monster_hp_opacity;
         settings::save();
     }
     bool done = back;

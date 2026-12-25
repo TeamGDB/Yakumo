@@ -1696,6 +1696,13 @@ void Menu::qol() {
         s.damage_numbers = !s.damage_numbers;
         settings::save();
     }
+    int damage_size = static_cast<int>(std::lround(s.damage_number_scale * 100.f));
+    if (slider_row("Damage Number Size", damage_size, 50, 200, 5, "%d%%",
+            {!s.damage_numbers, s.damage_numbers ? "" : "Damage Numbers is off",
+                "Adjusts the size of floating damage numbers without changing the monster HP panels."})) {
+        s.damage_number_scale = static_cast<float>(damage_size) / 100.f;
+        settings::save();
+    }
     constexpr const char *hp_modes[]{"Off", "Large Monsters", "All Monsters"};
     if (const int delta = choice_row("Monster HP Overlay", hp_modes[static_cast<int>(s.monster_hp)],
             options_for("qol.monster_hp",
@@ -1706,7 +1713,7 @@ void Menu::qol() {
     if (button_row("HP Panel Layout",
             {s.monster_hp == settings::MonsterHp::Off,
                 s.monster_hp == settings::MonsterHp::Off ? "Monster HP Overlay is off" : "",
-                "Move and resize the HP panels. Choose a screen position or drag with the mouse or touch. Changes are saved on this device."}))
+                "Move, resize or adjust the opacity of HP panels. Choose a preset position or drag the panels with the mouse or touch."}))
         open_hp_layout_editor();
     section("HUD Settings:");
     {
@@ -1855,10 +1862,12 @@ void Menu::qol() {
         restore("input.lock_on", s.lock_on, d.lock_on);
         restore("input.lock_on_marker", s.lock_on_marker, d.lock_on_marker);
         restore("qol.damage_numbers", s.damage_numbers, d.damage_numbers);
+        restore("qol.damage_number_scale", s.damage_number_scale, d.damage_number_scale);
         restore("qol.monster_hp", s.monster_hp, d.monster_hp);
         s.monster_hp_x = d.monster_hp_x;
         s.monster_hp_y = d.monster_hp_y;
         s.monster_hp_scale = d.monster_hp_scale;
+        s.monster_hp_opacity = d.monster_hp_opacity;
         s.hud = d.hud;
         restore("experimental.free_camera", s.free_camera, d.free_camera);
         restore("experimental.free_camera_speed", s.free_camera_speed, d.free_camera_speed);
