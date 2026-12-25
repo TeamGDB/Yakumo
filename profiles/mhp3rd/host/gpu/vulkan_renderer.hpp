@@ -273,6 +273,9 @@ public:
     // Whether GPU compatibility mode is on this run, and why, for the menu:
     // "On (reason)" or "Off".
     [[nodiscard]] std::string gpu_compat_status() const;
+    // Effective paths for interpolated frames, including driver fallbacks.
+    [[nodiscard]] bool gpu_interpolation_enabled() const;
+    [[nodiscard]] bool async_match_enabled() const;
     // Consumed once after compatibility actually turns on, at startup or in play.
     // Auto that remains off, and a plain-shader retry with Off, produce no event.
     [[nodiscard]] std::optional<settings::GpuCompat> take_gpu_compat_activation();

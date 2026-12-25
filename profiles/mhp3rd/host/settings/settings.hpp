@@ -77,6 +77,8 @@ struct Settings {
     bool frame_rate_auto{true}; // lower the frame rate rather than slow the game
     PerfDisplay perf{PerfDisplay::Off};
     GpuCompat gpu_compat{GpuCompat::Auto};
+    bool gpu_interpolation{};
+    bool async_match{};
 
     // Text
     std::string font;              // the game's text font: path, "#face" for a collection; empty: the default

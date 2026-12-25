@@ -212,6 +212,144 @@ void turn_boundaries() {
         "the legacy switch also reaches eye-space interpolation");
 }
 
+void replay_plans() {
+    DrawSummary draw{};
+    draw.view = transform(0, 0, 0, 0);
+    draw.world = transform(0, 0, 0, -400);
+    draw.projection = perspective();
+    std::vector<DrawSummary> a(9, draw), b(9, draw);
+    Matching pairs{};
+    pairs.newer_of = {-1, 0, 1, -1, 2, 3, 4, -1, 5};
+    a[7].eligible = true;
+    a[4].projection[0] += 1;
+    b[3].view[12] = 4;
+    b[4].world[13] = 8;
+    b[5].world[12] = 12;
+    const auto camera = rigid_motion(transform(8, 3, 0, 0));
+    ReplayPlan plan;
+    for (bool cache : {true, false}) {
+        for (float t : {0.25f, 0.5f, 0.75f}) {
+            plan.begin(cache);
+            check(plan.reusing() == (cache && t != 0.25f), "only later presents reuse the plan of this pair");
+            const auto next = [&](std::uint32_t first, std::uint32_t count = 1u) {
+                const auto step = plan.next(first, count, pairs, a, b, true);
+                if (step.eye) {
+                    const auto &from = a[step.member], &to = b[static_cast<std::size_t>(step.partner)];
+                    const auto at = rigid_at(camera, t);
+                    check(plan.eye_at(from, to, camera, at, t, true) ==
+                            blend_eye(multiply(from.view, from.world), multiply(to.view, to.world), camera, at, t),
+                        "prepared eye transforms preserve the current blend factor and camera");
+                }
+                return step;
+            };
+            auto step = next(0, 2);
+            check(step.member == 1 && step.partner == 0 && step.world && step.projection && step.eye,
+                "a joined group starts at its first matched draw");
+            step = next(2);
+            check(!step.world && !step.projection && !step.eye, "identical consecutive transforms are shared");
+            step = next(3);
+            check(step.partner < 0 && !step.follow, "an unmatched overlay stays in screen space");
+            step = next(4);
+            check(!step.eye && !step.world && step.projection, "a projection change after a HUD draw reuses the eye");
+            step = next(5);
+            check(step.eye && !step.world && step.projection, "a new view changes eye space only");
+            step = next(6);
+            check(step.eye && step.world && !step.projection, "the newer world matrix also affects lighting");
+            check(next(7).follow, "unmatched scenery follows the camera");
+            step = next(8);
+            check(step.world && step.eye && step.projection, "camera-only motion invalidates the combined transform");
+        }
+    }
+
+    plan.begin(true);
+    check(plan.next(7, 1, pairs, a, b, true).follow, "a plan can be rebuilt after bypass");
+    plan.clear();
+    plan.begin(true);
+    pairs.newer_of[7] = 5;
+    const auto step = plan.next(7, 1, pairs, a, b, false);
+    check(step.partner == 5 && !step.follow && step.eye, "a new frame pair cannot reuse an old partner");
+    const auto eye = plan.eye_at(a[7], b[5], {}, {}, 0.5f, false);
+    check(near(eye[12], 6), "without a camera the prepared eye follows the affine blend");
+    plan.clear();
+    plan.begin(true);
+    b[5].world[12] = 80;
+    const auto fresh = plan.eye_at(a[7], b[5], {}, {}, 0.5f, false);
+    check(near(fresh[12], 40), "clearing a plan also discards its pose endpoints");
+}
+
+void animated_layers() {
+    DrawSummary layer{};
+    layer.eligible = true;
+    layer.vertex_address = 32;
+    layer.index_address = 64;
+    layer.texture_address = 128;
+    layer.count = 6;
+    layer.view = transform(8, 25, -10, -400);
+    layer.world = transform(0, 0, 4, 0);
+    layer.projection = perspective();
+    auto page = layer;
+    page.texture_address += 16;
+    Matching matches{};
+    matches.newer_of = {Matching::kNoPartner};
+    ReplayPlan plan;
+    const auto probe = [&](const DrawSummary &candidate, bool guard = true) {
+        plan.clear();
+        plan.begin(true);
+        return plan.next(0, 1, matches, {layer}, {candidate}, true, guard);
+    };
+    const auto step = probe(page);
+    check(step.texture_swap && step.partner == 0 && step.eye && !step.follow,
+        "an animated static layer borrows only the next transform when its texture changes");
+    // A small residual in the estimated camera must not separate two
+    // overlapping surfaces that share exactly the same view in both frames.
+    const auto residual = rigid_motion(transform(0, 0, 0, 0.001f));
+    const auto fixed = multiply(layer.view, layer.world);
+    for (float t : {0.25f, 0.5f, 0.75f}) {
+        plan.begin(true);
+        const auto cached = plan.next(0, 1, matches, {layer}, {page}, true);
+        check(cached.texture_swap && plan.eye_at(layer, page, residual, rigid_at(residual, t), t, true) == fixed,
+            "a texture swap preserves identical depth throughout a cached replay");
+    }
+    check(probe(page, false).follow, "the texture guard can be disabled independently");
+    auto changed = page;
+    changed.world[12] += 1;
+    check(probe(changed).follow, "moving instances cannot borrow another mesh transform");
+    changed = page;
+    changed.skinned = true;
+    check(probe(changed).follow, "animated character geometry stays on the pose path");
+    changed = page;
+    changed.eligible = false;
+    check(probe(changed).follow, "a different target cannot supply a transform");
+    changed = page;
+    ++changed.index_address;
+    check(probe(changed).follow && probe(layer).follow, "a different mesh or unchanged texture stays unmatched");
+    matches.newer_of[0] = Matching::kFollowCamera;
+    check(probe(page).follow, "an explicit motion rejection cannot be overturned by a texture swap");
+
+    matches.newer_of = {Matching::kNoPartner, 1};
+    plan.begin(false);
+    const auto grouped = plan.next(0, 2, matches, {layer, layer}, {page, layer}, true);
+    check(grouped.member == 1 && grouped.partner == 1 && !grouped.texture_swap,
+        "an exact match later in the group takes priority over an animated layer");
+    plan.begin(false);
+    const auto disabled = plan.next(0, 1, matches, {layer}, {page}, false);
+    check(disabled.partner < 0 && !disabled.texture_swap && !disabled.follow,
+        "disabling unmatched motion also disables transform borrowing");
+
+    matches.newer_of = {1, Matching::kNoPartner};
+    page.view[12] += 3;
+    plan.clear();
+    plan.begin(false);
+    const std::vector<DrawSummary> a{layer, layer}, b{layer, layer, page};
+    const auto anchor = plan.next(0, 1, matches, a, b, true);
+    const auto shifted = plan.next(1, 1, matches, a, b, true);
+    check(anchor.partner == 1 && shifted.partner == 2 && shifted.texture_swap && shifted.eye,
+        "an earlier insertion shifts the texture candidate while the camera moves");
+    plan.begin(false);
+    (void)plan.next(0, 1, matches, a, b, true);
+    check(plan.next(1, 1, matches, a, a, true).follow, "a missing next layer stays unmatched");
+}
+
 void rigid() {
     // A camera orbiting a point 400 units ahead by 24 degrees and sliding up
     // 5 units along the axis.
@@ -1088,6 +1226,8 @@ int main() {
     skinned_turn_guard();
     fast_skinned_motion();
     skinned_pose_guard();
+    replay_plans();
+    animated_layers();
     rigid();
     guards();
     matching();

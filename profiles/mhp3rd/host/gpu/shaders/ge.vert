@@ -10,6 +10,17 @@ layout(location = 2) in vec4 in_color;
 layout(location = 3) in vec3 in_normal;
 #endif
 
+#ifdef GE_BLEND_VERTICES
+// Same buffer as the vertex attributes. Only the newer pose is fetched
+// here. Each GpuVertex occupies ten words, including the packed color.
+layout(std430, set = 1, binding = 3) readonly buffer NewerPose {
+    float pose[];
+};
+vec3 pose_vector(uint i) {
+    return vec3(pose[i], pose[i + 1u], pose[i + 2u]);
+}
+#endif
+
 #ifdef GE_RAW_VERTICES
 // GPU vertex decode (kGeRawVertexShader): a transformed draw's vertices are
 // the guest's own bytes, and this decodes and skins them exactly as
@@ -205,7 +216,7 @@ layout(set = 1, binding = 1) uniform Object {
 // the spot cone. The material update mask makes the vertex colour stand in for
 // the ambient (bit 0), diffuse (bit 1) and specular (bit 2) material colours;
 // a vertex without a colour keeps the material ones.
-void light_vertex(out vec4 color, out vec3 separate_specular) {
+void light_vertex(vec3 position, vec3 vertex_normal, out vec4 color, out vec3 separate_specular) {
     int mask = int(object.flags.w + 0.5);
     bool has_color = object.flags.y > 0.5;
     vec4 ambient_material = (has_color && (mask & 1) != 0) ? in_color : object.material_ambient;
@@ -213,10 +224,10 @@ void light_vertex(out vec4 color, out vec3 separate_specular) {
     vec3 specular_material = (has_color && (mask & 4) != 0) ? in_color.rgb : object.material_specular.rgb;
     float power = object.emissive.w;
 
-    vec3 world_position = (object.world * vec4(in_position.xyz, 1.0)).xyz;
+    vec3 world_position = (object.world * vec4(position, 1.0)).xyz;
     // Skinned normals come out of the bone matrices far from unit length, so
     // the GE's normalisation after the transform matters.
-    vec3 normal = mat3(object.world) * in_normal;
+    vec3 normal = mat3(object.world) * vertex_normal;
     float length_squared = dot(normal, normal);
     normal = length_squared > 0.0 ? normal * inversesqrt(length_squared) : vec3(0.0, 0.0, 1.0);
     if (object.material_specular.w > 0.5) normal = -normal;
@@ -283,12 +294,26 @@ void main() {
         gl_Position = vec4(ndc, clamp(in_position.z / 65535.0, 0.0, 1.0), 1.0);
     } else {
         int enables = int(push.viewport.w + 0.5);
-        if ((enables & 2) != 0) light_vertex(frag_color, frag_specular);
+        vec3 position = in_position.xyz;
+        vec3 normal = in_normal;
+#ifdef GE_BLEND_VERTICES
+        // Negative through flag encodes -t for a transformed replay only.
+        // firstInstance is the newer group's word offset. Indices in both
+        // groups start at zero, even when several draws were joined.
+        if (push.viewport.z < 0.0) {
+            uint at = uint(gl_InstanceIndex) + uint(gl_VertexIndex) * 10u;
+            float t = -push.viewport.z;
+            position += (pose_vector(at) - position) * t;
+            if ((enables & 2) != 0)
+                normal += (pose_vector(at + 7u) - normal) * t;
+        }
+#endif
+        if ((enables & 2) != 0) light_vertex(position, normal, frag_color, frag_specular);
         // Fog runs linearly from 1 (clear) to 0 (fogged) with view-space z,
         // which is negative in front of the camera: (z + end) * scale.
         if ((enables & 1) != 0)
-            frag_fog = (dot(push.view_z, vec4(in_position.xyz, 1.0)) + lighting.fog.x) * lighting.fog.y;
-        vec4 clip = push.transform * vec4(in_position.xyz, 1.0);
+            frag_fog = (dot(push.view_z, vec4(position, 1.0)) + lighting.fog.x) * lighting.fog.y;
+        vec4 clip = push.transform * vec4(position, 1.0);
         // PSP clip space follows OpenGL with z in [-w, w]; Vulkan clips against
         // [0, w], so without this remap the near half of every frustum is lost.
         // The PSP viewport's z scale and offset are folded into the Vulkan

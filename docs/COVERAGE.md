@@ -135,8 +135,8 @@ These JVM tests complement the native Android emulator suite and do not claim
 SDL native startup, a rendered game or a hardware test. The Ghidra Java tool
 remains explicitly unmeasured in the inventory.
 
-Shader tests compile all seven renderer variants from the four public GLSL
-sources, verify named SPIR-V arrays and check failed-compilation diagnostics and
+Shader tests compile the geometry (including pose blending) and rotation
+variants, verify named SPIR-V arrays and check failed-compilation diagnostics and
 temporary-file cleanup. Coverage CI installs `glslangValidator`; other test
 environments explicitly skip these checks if the compiler is unavailable.
 This validates shader compilation and embedding, not rendered GPU behavior.

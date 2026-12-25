@@ -54,6 +54,7 @@
 #include <mutex>
 #include <bit>
 #include <array>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -61,6 +62,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -149,6 +151,9 @@ struct GpuVertex {
     std::uint32_t color{};
     float nx{}, ny{}, nz{};
 };
+
+// GE_BLEND_VERTICES reads position and normal as words from the same buffer.
+static_assert(sizeof(GpuVertex) == 40 && offsetof(GpuVertex, x) == 0 && offsetof(GpuVertex, nx) == 28);
 
 constexpr float kNoClamp = 1e30f;
 
@@ -588,12 +593,12 @@ struct DecodeJob {
     std::atomic<bool> done{};
 };
 
-class DecodePool {
+class RenderWorkers {
 public:
-    explicit DecodePool(std::uint32_t threads) {
+    explicit RenderWorkers(std::uint32_t threads) {
         for (std::uint32_t i = 0; i < threads; ++i) workers_.emplace_back([this] { work(); });
     }
-    ~DecodePool() {
+    ~RenderWorkers() {
         {
             std::lock_guard<std::mutex> guard(lock_);
             stopping_ = true;
@@ -601,8 +606,21 @@ public:
         wake_.notify_all();
         for (std::thread &worker : workers_) worker.join();
     }
-    DecodePool(const DecodePool &) = delete;
-    DecodePool &operator=(const DecodePool &) = delete;
+    RenderWorkers(const RenderWorkers &) = delete;
+    RenderWorkers &operator=(const RenderWorkers &) = delete;
+
+    // There is at most one pair in flight. Its consumer joins before
+    // either frame is reused. Keep texture uploads on their existing queue.
+    std::future<void> match(std::packaged_task<void()> task) {
+        auto result = task.get_future();
+        {
+            std::lock_guard<std::mutex> guard(lock_);
+            assert(!match_.valid());
+            match_ = std::move(task);
+        }
+        wake_.notify_one();
+        return result;
+    }
 
     void submit(std::shared_ptr<DecodeJob> job) {
         {
@@ -639,8 +657,15 @@ private:
     void work() {
         std::unique_lock<std::mutex> guard(lock_);
         for (;;) {
-            wake_.wait(guard, [this] { return stopping_ || !queue_.empty(); });
+            wake_.wait(guard, [this] { return stopping_ || match_.valid() || !queue_.empty(); });
             if (stopping_) return;
+            if (match_.valid()) {
+                auto task = std::move(match_);
+                guard.unlock();
+                task();
+                guard.lock();
+                continue;
+            }
             std::shared_ptr<DecodeJob> job = std::move(queue_.front());
             queue_.pop_front();
             guard.unlock();
@@ -652,6 +677,7 @@ private:
     std::mutex lock_;
     std::condition_variable wake_;
     std::condition_variable finished_;
+    std::packaged_task<void()> match_;
     std::deque<std::shared_ptr<DecodeJob>> queue_;
     std::vector<std::thread> workers_;
     bool stopping_{};
@@ -1855,13 +1881,13 @@ struct VulkanRenderer::Impl {
         VkDeviceSize vertex_base{}; // bytes into the vertex buffer
         VkDeviceSize vertex_end{};
         VkDeviceSize index_base{}; // bytes into the index buffer
-        std::uint32_t index_count{};
-        std::uint32_t draws{};
+        std::uint32_t count{};     // indices, or vertices for a linear group
+        bool skinned{};
         bool raw{};             // the guest's vertex bytes, decoded on the GPU
         std::uint32_t stride{}; // of a raw group's vertices
+        bool linear{};          // expanded through-mode triangles, without indices
     };
     DrawGroup group{};
-    bool group_skinned{}; // the open group is of skinned draws recorded for drawing again
     std::uint32_t draws_since_poll{};
     VkBuffer index_buffer{};
     VkDeviceMemory index_memory{};
@@ -1872,10 +1898,14 @@ struct VulkanRenderer::Impl {
         const perf::SplitScope split(perf::Split::Record);
         group.open = false;
         vkCmdBindVertexBuffers(command_buffer, 0u, 1u, &vertex_buffer, &group.vertex_base);
-        vkCmdBindIndexBuffer(command_buffer, index_buffer, group.index_base, VK_INDEX_TYPE_UINT16);
-        // A raw group finds its bytes at its first instance (ge.vert).
-        vkCmdDrawIndexed(command_buffer, group.index_count, 1u, 0u, 0,
-            group.raw ? static_cast<std::uint32_t>(group.vertex_base) : 0u);
+        if (group.linear) {
+            vkCmdDraw(command_buffer, group.count, 1u, 0u, 0u);
+        } else {
+            vkCmdBindIndexBuffer(command_buffer, index_buffer, group.index_base, VK_INDEX_TYPE_UINT16);
+            // A raw group finds its bytes at its first instance (ge.vert).
+            vkCmdDrawIndexed(
+                command_buffer, group.count, 1u, 0u, 0, group.raw ? static_cast<std::uint32_t>(group.vertex_base) : 0u);
+        }
         perf::count_recorded_draws(1u);
     }
     // Sets what differs between `state` and what is recorded already.
@@ -1937,7 +1967,7 @@ struct VulkanRenderer::Impl {
         std::uint32_t first_draw{};   // into FrameRecord::summaries
         std::uint32_t draws{};
         std::uint32_t object{kNone};    // FrameRecord::objects, for a lit group
-        std::uint32_t skinned{kNone};   // FrameRecord::skinned: the vertices of a group of skinned draws
+        std::uint32_t skinned{kNone};   // CPU vertex offset, or a marker for GPU-only poses
         bool raw{};                     // drawn from the guest's vertex bytes at vertex_base (first instance)
         std::uint32_t raw_block{kNone}; // FrameRecord::raws: its format and bones
     };
@@ -1961,6 +1991,7 @@ struct VulkanRenderer::Impl {
         std::uint32_t raw_offset{kNone};    // where raws.back() lies
         std::uint32_t displayed{};
         std::int64_t moment_us{};
+        std::uint64_t number{};        // source frame for deferred match diagnostics
         std::uint64_t texture_clock{}; // texture_clock when the frame began
         bool recorded{};               // recorded for drawing again, in full
         bool valid{};
@@ -1980,6 +2011,8 @@ struct VulkanRenderer::Impl {
         }
     };
     struct InterpolationStats {
+        std::chrono::steady_clock::duration match_wait{}, max_oversleep{};
+        std::uint32_t late_wakes{};
         std::chrono::steady_clock::time_point window_start{std::chrono::steady_clock::now()};
         std::uint32_t frames{};
         std::uint64_t eligible{};
@@ -2020,15 +2053,31 @@ struct VulkanRenderer::Impl {
         std::chrono::steady_clock::duration replay_time{}; // of blend_time: recording the draw calls again
         double gpu_ms{};                                   // GPU time of the blended presents' replays
         std::uint32_t gpu_samples{};
+        std::chrono::steady_clock::duration match_time{};
+        std::uint64_t cpu_vertices{}, gpu_vertices{};
+        std::uint32_t prepared{}, reused{};
     };
     settings::FrameRate frame_rate{settings::FrameRate::Fps30};
     bool trace_interpolation{};
+    bool profile_interpolation{};
+    bool verify_replay{};
+    bool gpu_interpolation{};
+    bool needs_cpu_pose() const { return !gpu_interpolation || verify_replay; }
+    bool cache_interpolation{};
+    interpolation::ReplayPlan replay_plan;
     bool interpolating{};        // the frame being drawn is recorded for drawing again
     bool cycle_active{};         // presents between flips are scheduled
     FrameRecord recording_frame; // the frame the game is drawing
     FrameRecord newer_frame;     // the frame it flipped last
     FrameRecord older_frame;     // the frame before that
     interpolation::Matcher matcher;
+    std::future<void> match_pending;
+    std::chrono::steady_clock::duration match_duration{};
+    bool async_match_enabled() const { return !gpu_compat && settings::current().async_match; }
+    void start_match();
+    void match_pair();
+    void collect_match();
+    void record_match();
     interpolation::CutThresholds cut_thresholds;
     interpolation::Matching matching;         // older_frame against newer_frame
     interpolation::RigidMotion camera_motion; // matching.camera taken apart
@@ -2072,7 +2121,7 @@ struct VulkanRenderer::Impl {
     std::uint64_t destroyed_texture_clock{};
     [[nodiscard]] bool interpolation_wanted() const;
     [[nodiscard]] double wanted_rate() const;
-    void finish_interpolated_frame(VkImage source, std::uint32_t displayed, std::int64_t moment_us);
+    [[nodiscard]] bool record_interpolated_frame(VkImage source, std::uint32_t displayed, std::int64_t moment_us);
     void record_draw_for_replay(const DrawCall &call, bool lit, std::uint32_t skinned, const DrawState &state,
         VkDeviceSize vertex_start, VkBuffer indices, VkDeviceSize index_start, std::uint32_t count,
         std::uint32_t vertex_count, bool joined, bool raw = false);
@@ -2081,7 +2130,7 @@ struct VulkanRenderer::Impl {
     // a budget per game frame. Returns whether a present was made.
     bool poll_presents(std::chrono::steady_clock::time_point now, bool account, bool idle);
     bool present_between(const pacing::PresentClock::Present &present, bool account);
-    void replay(VkCommandBuffer commands, std::uint32_t slot, float t);
+    void replay(VkCommandBuffer commands, std::uint32_t slot, float t, bool reference = false);
     void report_interpolation();
     void reset_interpolation();
     void destroy_interpolation_targets();
@@ -2208,7 +2257,14 @@ struct VulkanRenderer::Impl {
     std::vector<std::uint16_t> direct_indices;
     // Background texture decoding: the pool (made on first use) and the
     // textures of the frame being recorded whose pixels are still decoding.
-    std::unique_ptr<DecodePool> decode_pool;
+    std::unique_ptr<RenderWorkers> worker_pool;
+    RenderWorkers &workers() {
+        if (!worker_pool) {
+            const std::uint32_t cores = std::max(1u, std::thread::hardware_concurrency());
+            worker_pool = std::make_unique<RenderWorkers>(std::clamp(cores / 2u, 1u, 3u));
+        }
+        return *worker_pool;
+    }
     struct PendingTexture {
         std::shared_ptr<DecodeJob> job;
         VkImage image{};
@@ -2684,7 +2740,12 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     impl.aspect = player.aspect;
     impl.sharp_screen = player.sharp_screen;
     impl.sharp_textures = player.sharp_textures;
-    impl.trace_interpolation = std::getenv("MHP3RD_TRACE_INTERPOLATION") != nullptr;
+    const char *trace = std::getenv("MHP3RD_TRACE_INTERPOLATION");
+    impl.trace_interpolation = trace != nullptr;
+    impl.verify_replay = std::getenv("MHP3RD_CHECK_REPLAY") != nullptr;
+    impl.profile_interpolation = trace && std::string_view(trace) == "profile";
+    const char *cache = std::getenv("MHP3RD_INTERPOLATION_CACHE");
+    impl.cache_interpolation = !cache || std::string_view(cache) != "0";
     if (std::getenv("MHP3RD_INTERPOLATION_LEGACY_SKIN_MOTION") != nullptr)
         impl.cut_thresholds.coherent_skin_motion = false;
     if (std::getenv("MHP3RD_INTERPOLATION_SKIN_MOTION_GUARD") != nullptr)
@@ -3061,7 +3122,19 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
         info.pCode = code;
         return check(vkCreateShaderModule(impl.device, &info, nullptr, &module), "vkCreateShaderModule", error);
     };
-    if (!create_shader(kGeVertexShader, sizeof(kGeVertexShader), impl.vertex_shader)) return false;
+    // Keep the normal shader on the default path. The blend variant reads
+    // the same storage binding as raw vertex decode, with no atomics.
+    if (player.gpu_interpolation && !impl.gpu_compat) {
+        VkPhysicalDeviceProperties limits{};
+        vkGetPhysicalDeviceProperties(impl.physical_device, &limits);
+        if (kVertexBufferTotal <= limits.limits.maxStorageBufferRange) {
+            impl.gpu_interpolation =
+                create_shader(kGeBlendVertexShader, sizeof(kGeBlendVertexShader), impl.vertex_shader);
+            if (!impl.gpu_interpolation) error.clear();
+        }
+    }
+    if (!impl.gpu_interpolation && !create_shader(kGeVertexShader, sizeof(kGeVertexShader), impl.vertex_shader))
+        return false;
     if (impl.check_gpu_decode) {
         if (!create_shader(kGeCheckVertexShader, sizeof(kGeCheckVertexShader), impl.raw_vertex_shader)) return false;
     } else if (!create_shader(kGeRawVertexShader, sizeof(kGeRawVertexShader), impl.raw_vertex_shader)) {
@@ -4727,7 +4800,7 @@ void VulkanRenderer::Impl::finish_pending_textures() {
     const perf::SplitScope split(perf::Split::Texture);
     const perf::Clock::time_point wait_start = perf::Clock::now();
     for (PendingTexture &pending : pending_textures) {
-        decode_pool->wait(*pending.job);
+        worker_pool->wait(*pending.job);
         if (!pending.job->ok) pending.job->pixels.assign(static_cast<std::size_t>(pending.width) * pending.height, 0u);
         // A cache entry may have been evicted while this image decoded. Its
         // in-flight upload is still valid, but must not label a replacement entry.
@@ -4903,11 +4976,7 @@ VulkanRenderer::Impl::Texture &VulkanRenderer::Impl::texture_for(const GuestMemo
                           : create_texture(state.width, state.height, pixels.data());
     if (texture.image == VK_NULL_HANDLE) return white_texture;
     if (job) {
-        if (!decode_pool) {
-            const std::uint32_t cores = std::max(1u, std::thread::hardware_concurrency());
-            decode_pool = std::make_unique<DecodePool>(std::clamp(cores / 2u, 1u, 3u));
-        }
-        decode_pool->submit(job);
+        workers().submit(job);
         pending_textures.push_back({std::move(job), texture.image, state.width, state.height, key});
     }
     texture.max_seen_v = max_seen_v;
@@ -5910,6 +5979,11 @@ VkPipeline VulkanRenderer::Impl::create_pipeline(const PipelineKey &key) const {
 void VulkanRenderer::Impl::turn_on_compat(const std::string &reason) {
     if (gpu_compat) return;
     gpu_compat = true;
+    if (gpu_interpolation) {
+        // Old recordings can lack CPU copies of the skinned vertices.
+        gpu_interpolation = false;
+        reset_interpolation();
+    }
     gpu_compat_activation = settings::GpuCompat::Auto;
     gpu_compat_reason = reason;
     health->plain_fragment = true;
@@ -7407,6 +7481,14 @@ std::string VulkanRenderer::gpu_problem() const {
     return impl_->health->problem;
 }
 
+bool VulkanRenderer::gpu_interpolation_enabled() const {
+    return impl_ && impl_->ready && impl_->gpu_interpolation;
+}
+
+bool VulkanRenderer::async_match_enabled() const {
+    return impl_ && impl_->ready && impl_->async_match_enabled();
+}
+
 std::string VulkanRenderer::gpu_compat_status() const {
     if (!impl_ || !impl_->ready) return "Off";
     if (impl_->gpu_compat) return "On (" + impl_->gpu_compat_reason + ")";
@@ -7948,11 +8030,11 @@ void VulkanRenderer::submit_prepared(const DrawCall &call, const GuestMemory &me
 
     static const bool no_merge_env = std::getenv("MHP3RD_NO_DRAW_MERGE") != nullptr;
     const bool merge = !no_merge_env && !perf::alternate_off(perf::NewPath::Merge);
-    // A skinned draw recorded for drawing again keeps a copy of its vertices,
-    // to blend them with the next frame's; ge_state.cpp skins exactly the
-    // transformed vertices whose type has weights.
+    // CPU interpolation keeps a readable copy. GPU interpolation uses
+    // vertex_base directly and only needs the skinned marker.
     // A raw draw is blended through its bones instead (replay()).
     const bool skinned = impl.interpolating && !raw && !call.through && ((call.vertex_type >> 9u) & 3u) != 0u;
+    const bool copy_pose = skinned && impl.needs_cpu_pose();
     const std::uint32_t skinned_first =
         skinned ? static_cast<std::uint32_t>(impl.recording_frame.skinned.size()) : Impl::kNone;
     VkDeviceSize vertex_start = impl.vertex_offset;
@@ -7971,7 +8053,8 @@ void VulkanRenderer::submit_prepared(const DrawCall &call, const GuestMemory &me
         // before broke that for every other draw, and half the draws that
         // could have merged did not (MHP3RD_NO_TIGHT_MERGE rounds as before).
         static const bool loose_merge = std::getenv("MHP3RD_NO_TIGHT_MERGE") != nullptr;
-        if (merge && impl.group.open && impl.group.raw == raw && impl.vertex_offset == impl.group.vertex_end &&
+        if (merge && impl.group.open && !impl.group.linear && impl.group.raw == raw &&
+            impl.vertex_offset == impl.group.vertex_end &&
             (raw ? impl.group.stride == call.raw_stride && !impl.check_gpu_decode : !loose_merge))
             vertex_start = impl.vertex_offset;
         const VkDeviceSize vertex_bytes = raw ? static_cast<VkDeviceSize>(call.raw_count) * call.raw_stride
@@ -7995,7 +8078,7 @@ void VulkanRenderer::submit_prepared(const DrawCall &call, const GuestMemory &me
                 const GpuVertex converted = to_gpu(vertex);
                 std::memcpy(out, &converted, sizeof(GpuVertex));
                 out += sizeof(GpuVertex);
-                if (skinned) impl.recording_frame.skinned.push_back(converted);
+                if (copy_pose) impl.recording_frame.skinned.push_back(converted);
             }
         if (!merge)
             std::memcpy(static_cast<std::uint8_t *>(impl.vertex_mapped) + index_start, impl.direct_indices.data(),
@@ -8011,7 +8094,7 @@ void VulkanRenderer::submit_prepared(const DrawCall &call, const GuestMemory &me
             static_cast<std::size_t>(bytes));
         draw_end = impl.vertex_offset + bytes;
         draw_count = static_cast<std::uint32_t>(impl.scratch.size());
-        if (skinned)
+        if (copy_pose)
             impl.recording_frame.skinned.insert(
                 impl.recording_frame.skinned.end(), impl.scratch.begin(), impl.scratch.end());
     }
@@ -8276,7 +8359,32 @@ void VulkanRenderer::submit_prepared(const DrawCall &call, const GuestMemory &me
     if (merge) {
         const Impl::DrawState state{
             pipeline, texture_descriptor, lighting_offsets, vk_viewport, vk_scissor, blend_constants, push};
-        if (!direct) {
+        Impl::DrawGroup &group = impl.group;
+        const auto can_append = [&](bool linear) {
+            return group.open && group.linear == linear && vertex_start == group.vertex_end && impl.state_known &&
+                Impl::same_state(state, impl.recorded);
+        };
+        const auto begin_group = [&](bool linear) {
+            impl.flush_group();
+            impl.record_state(state);
+            group = {};
+            group.open = true;
+            group.linear = linear;
+            group.vertex_base = vertex_start;
+            group.skinned = skinned;
+        };
+        // The HUD is already expanded into complete triangles. Append only
+        // consecutive screen-space draws with identical state. A render pass
+        // change or scene filter flushes the group before the next packet.
+        static const bool batch_2d = std::getenv("MHP3RD_NO_2D_BATCH") == nullptr;
+        if (!direct && batch_2d && call.through && !call.clear_mode && !impl.check_gpu_decode) {
+            const bool join = can_append(true);
+            if (!join) begin_group(true);
+            group.vertex_end = draw_end;
+            group.count += draw_count;
+            impl.record_draw_for_replay(
+                call, lit, skinned_first, state, vertex_start, VK_NULL_HANDLE, 0u, draw_count, drawn_vertices, join);
+        } else if (!direct) {
             impl.flush_group();
             impl.record_state(state);
             {
@@ -8288,44 +8396,36 @@ void VulkanRenderer::submit_prepared(const DrawCall &call, const GuestMemory &me
             impl.record_draw_for_replay(
                 call, lit, skinned_first, state, vertex_start, VK_NULL_HANDLE, 0u, draw_count, drawn_vertices, false);
         } else {
-            Impl::DrawGroup &group = impl.group;
             const auto vertex_count = static_cast<std::uint32_t>(vertex_total);
             std::uint32_t rebase = 0u;
-            bool join = group.open && vertex_start == group.vertex_end && impl.state_known &&
-                Impl::same_state(state, impl.recorded) && group.raw == raw &&
-                (!raw || group.stride == call.raw_stride) && !impl.check_gpu_decode;
-            // Recorded for drawing again, skinned draws join only skinned
-            // ones: their vertices are kept on the CPU too, one after another
-            // like the group's, so blended ones can replace the group's.
-            if (join && impl.interpolating && skinned != impl.group_skinned) join = false;
+            // A replay blends all vertices in a skinned group together.
+            bool join = !impl.check_gpu_decode && group.raw == raw && (!raw || group.stride == call.raw_stride) &&
+                (!impl.interpolating || skinned == group.skinned) && can_append(false);
             if (join) {
                 rebase = static_cast<std::uint32_t>(
                     (vertex_start - group.vertex_base) / (raw ? call.raw_stride : sizeof(GpuVertex)));
                 join = rebase + vertex_count <= 65536u;
             }
             if (!join) {
-                impl.flush_group();
-                impl.record_state(state);
+                begin_group(false);
                 // Metal wants index buffer offsets on 4 bytes.
                 impl.index_offset = (impl.index_offset + 3u) & ~VkDeviceSize{3u};
-                group =
-                    Impl::DrawGroup{true, vertex_start, vertex_start, impl.index_offset, 0u, 0u, raw, call.raw_stride};
+                group.index_base = impl.index_offset;
+                group.raw = raw;
+                group.stride = call.raw_stride;
                 rebase = 0u;
-                impl.group_skinned = skinned;
             }
             impl.record_draw_for_replay(call, lit, skinned_first, state, vertex_start, impl.index_buffer,
                 group.index_base, draw_count, vertex_count, join, raw);
             auto *indices = reinterpret_cast<std::uint8_t *>(impl.index_mapped) + impl.index_offset;
-            if (rebase == 0u) {
-                std::memcpy(indices, impl.direct_indices.data(), impl.direct_indices.size() * sizeof(std::uint16_t));
-            } else {
+            if (rebase != 0u) {
                 for (std::uint16_t &index : impl.direct_indices) index = static_cast<std::uint16_t>(index + rebase);
-                std::memcpy(indices, impl.direct_indices.data(), impl.direct_indices.size() * sizeof(std::uint16_t));
             }
-            impl.index_offset += impl.direct_indices.size() * sizeof(std::uint16_t);
+            const auto bytes = impl.direct_indices.size() * sizeof(std::uint16_t);
+            std::memcpy(indices, impl.direct_indices.data(), bytes);
+            impl.index_offset += bytes;
             group.vertex_end = draw_end;
-            group.index_count += draw_count;
-            ++group.draws;
+            group.count += draw_count;
         }
         impl.vertex_offset = draw_end;
         ++impl.draws;
@@ -8595,7 +8695,8 @@ void VulkanRenderer::Impl::record_draw_for_replay(const DrawCall &call, bool lit
         // The copies must follow each other as the vertices do; a draw given
         // up after its vertices were copied breaks that, and the group is
         // then drawn with its own vertices.
-        if (last.skinned != kNone && skinned != last.skinned + last.vertex_count) last.skinned = kNone;
+        if (needs_cpu_pose() && last.skinned != kNone && skinned != last.skinned + last.vertex_count)
+            last.skinned = kNone;
         last.count += count;
         last.vertex_count += vertex_count;
     } else {
@@ -8656,16 +8757,18 @@ void VulkanRenderer::Impl::submit_frame() {
     recording = false;
 }
 
-// The frame the game just flipped becomes the newer one: its picture is
-// copied, and it is matched against the frame before.
-void VulkanRenderer::Impl::finish_interpolated_frame(VkImage source, std::uint32_t displayed, std::int64_t moment_us) {
+// Freeze the pair and record the picture copy. The caller must submit
+// the command buffer even if the picture could not be allocated.
+bool VulkanRenderer::Impl::record_interpolated_frame(VkImage source, std::uint32_t displayed, std::int64_t moment_us) {
     const perf::SplitScope split(perf::Split::Interp);
     FrameRecord &frame = recording_frame;
     frame.recorded = frame.recorded && interpolating;
     interpolation::mark_eligible(frame.summaries, displayed);
     frame.displayed = displayed;
     frame.moment_us = moment_us;
+    frame.number = frames;
     frame.valid = true;
+    collect_match();
     std::swap(older_frame, newer_frame);
     std::swap(newer_frame, recording_frame);
     recording_frame.clear();
@@ -8678,7 +8781,7 @@ void VulkanRenderer::Impl::finish_interpolated_frame(VkImage source, std::uint32
         std::cout << "[render] frame interpolation has no room for its pictures: " << error << "\n";
         destroy_target(picture);
         newer_picture_valid = older_picture_valid = false;
-        return;
+        return false;
     }
     newer_picture ^= 1u;
     older_picture_valid = newer_picture_valid;
@@ -8697,13 +8800,48 @@ void VulkanRenderer::Impl::finish_interpolated_frame(VkImage source, std::uint32
     transition(
         command_buffer, picture.color, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     newer_picture_valid = true;
+    return true;
+}
 
+void VulkanRenderer::Impl::start_match() {
+    const perf::SplitScope split(perf::Split::Interp);
+    replay_plan.clear();
     if (older_frame.valid && older_frame.recorded && newer_frame.recorded) {
-        matching = matcher.match(older_frame.summaries, newer_frame.summaries, cut_thresholds);
+        if (async_match_enabled()) {
+            match_pending = workers().match(std::packaged_task<void()>([this] { match_pair(); }));
+            return;
+        }
+        match_pair();
     } else {
         matcher.forget_motion();
         matching = interpolation::Matching{};
         matching.cut = older_frame.valid ? "not recorded" : "no frame before";
+    }
+    record_match();
+}
+
+// The worker only reads the frozen pair and thresholds. It never uses
+// guest memory or the Vulkan queue. Render statistics stay on the owner.
+void VulkanRenderer::Impl::match_pair() {
+    using Clock = std::chrono::steady_clock;
+    const auto start = profile_interpolation ? Clock::now() : Clock::time_point{};
+    matching = matcher.match(older_frame.summaries, newer_frame.summaries, cut_thresholds);
+    if (profile_interpolation) match_duration = Clock::now() - start;
+}
+
+void VulkanRenderer::Impl::collect_match() {
+    if (!match_pending.valid()) return;
+    const auto start = profile_interpolation ? perf::Clock::now() : perf::Clock::time_point{};
+    match_pending.get();
+    if (profile_interpolation) interpolation_stats.match_wait += perf::Clock::now() - start;
+    record_match();
+}
+
+void VulkanRenderer::Impl::record_match() {
+    const auto moment_us = newer_frame.moment_us;
+    if (profile_interpolation) {
+        interpolation_stats.match_time += match_duration;
+        match_duration = {};
     }
     camera_motion = matching.camera_found ? interpolation::rigid_motion(matching.camera) : interpolation::RigidMotion{};
     InterpolationStats &stats = interpolation_stats;
@@ -8731,9 +8869,9 @@ void VulkanRenderer::Impl::finish_interpolated_frame(VkImage source, std::uint32
     if (trace_frames) {
         if (!matching.cut && matching.extended_skin_pairs != 0u)
             std::printf("[interp] frame %llu: %u fast skin pairs kept above 180 units\n",
-                static_cast<unsigned long long>(frames), matching.extended_skin_pairs);
+                static_cast<unsigned long long>(newer_frame.number), matching.extended_skin_pairs);
         std::printf("[interp] flip %llu at moment %lld us (%+.1f ms after the one before), %.1f ms after it\n",
-            static_cast<unsigned long long>(frames), static_cast<long long>(moment_us),
+            static_cast<unsigned long long>(newer_frame.number), static_cast<long long>(moment_us),
             older_frame.valid ? static_cast<double>(moment_us - older_frame.moment_us) / 1000.0 : 0.0,
             static_cast<double>(to_us(std::chrono::steady_clock::now()) - moment_us) / 1000.0);
     }
@@ -8741,11 +8879,12 @@ void VulkanRenderer::Impl::finish_interpolated_frame(VkImage source, std::uint32
         (trace_interpolation && matching.rejected >= 50u)) {
         std::printf("[interp] frame %llu: eligible %u/%u matched %u camera %.2f deg %.2f units, rejected %u (%u "
                     "shared, up to %.0f units, kept up to %.0f)%s%s%s\n",
-            static_cast<unsigned long long>(frames), matching.eligible_older, matching.eligible_newer, matching.matched,
-            static_cast<double>(matching.camera_angle_degrees), static_cast<double>(matching.camera_distance),
-            matching.rejected, matching.rejected_shared, static_cast<double>(matching.max_rejected_motion),
-            static_cast<double>(matching.max_own_motion), matching.continued ? " (continued)" : "",
-            matching.cut != nullptr ? " cut: " : "", matching.cut != nullptr ? matching.cut : "");
+            static_cast<unsigned long long>(newer_frame.number), matching.eligible_older, matching.eligible_newer,
+            matching.matched, static_cast<double>(matching.camera_angle_degrees),
+            static_cast<double>(matching.camera_distance), matching.rejected, matching.rejected_shared,
+            static_cast<double>(matching.max_rejected_motion), static_cast<double>(matching.max_own_motion),
+            matching.continued ? " (continued)" : "", matching.cut != nullptr ? " cut: " : "",
+            matching.cut != nullptr ? matching.cut : "");
         std::fflush(stdout);
     }
 }
@@ -8845,6 +8984,7 @@ bool VulkanRenderer::Impl::present_between(const pacing::PresentClock::Present &
     if (present.t >= 0.999f || !older_picture_valid) ++stats.plain_newest;
     if (present.t < 0.999f && older_picture_valid) {
         image = older_image.color;
+        collect_match();
         const bool paired =
             matching.cut == nullptr && older_frame.valid && older_frame.recorded && newer_frame.recorded;
         const bool textures_kept = destroyed_texture_clock <= older_frame.texture_clock;
@@ -8925,7 +9065,7 @@ bool VulkanRenderer::Impl::present_between(const pacing::PresentClock::Present &
 // without a partner in the newer frame, and those never blended (2D, the
 // interface, other framebuffers' content), are drawn as the older frame drew
 // them.
-void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, float t) {
+void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, float t, bool reference) {
     const perf::SplitScope split(perf::Split::Replay);
     breadcrumb(commands, "blended present, " + std::to_string(older_frame.groups.size()) + " draw calls");
     const FrameRecord &older = older_frame;
@@ -8958,21 +9098,19 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
     // What the command buffer has, so that unchanged state is not set again.
     DrawState set{};
     bool known = false;
-    // Blended transforms are computed once while the matrices they come from
-    // repeat: the view and projection usually stay the same for the whole
-    // frame, and consecutive groups often share a world matrix.
-    struct Pair {
-        const interpolation::Matrix *from{};
-        const interpolation::Matrix *to{};
-        [[nodiscard]] bool same(const interpolation::Matrix &a, const interpolation::Matrix &b) const {
-            return from != nullptr && (from == &a || std::memcmp(from, &a, sizeof(a)) == 0) &&
-                (to == &b || std::memcmp(to, &b, sizeof(b)) == 0);
+    // At 60 Hz each source pair normally has only one intermediate present.
+    // Diagnostic replays at t=0 must not consume or populate the plan.
+    if (t > 0.0f) {
+        replay_plan.begin(!reference && cache_interpolation && governor.rate() > 60.0);
+        if (profile_interpolation) {
+            if (replay_plan.reusing())
+                ++interpolation_stats.reused;
+            else
+                ++interpolation_stats.prepared;
         }
-    };
+    }
     const auto camera_at_t = interpolation::rigid_at(camera_motion, t);
-    Pair view_pair{}, projection_pair{}, world_pair{};
     interpolation::Matrix projection{}, world{}, view_world{}, transform{};
-    bool transform_valid = false;
     std::uint32_t written_object = kNone;
     interpolation::Matrix written_world{};
     std::uint32_t written_offset = 0u;
@@ -8985,6 +9123,7 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
     static const bool stable_turns = std::getenv("MHP3RD_INTERPOLATION_LEGACY_TURNS") == nullptr;
     static const bool flipbook_guard = std::getenv("MHP3RD_INTERPOLATION_NO_FLIPBOOK_GUARD") == nullptr;
     static const bool motion_guard = std::getenv("MHP3RD_INTERPOLATION_NO_MOTION_GUARD") == nullptr;
+    static const bool stable_layers = std::getenv("MHP3RD_INTERPOLATION_NO_TEXTURE_GUARD") == nullptr;
 
     replay_regions = 0u;
     // Reuse the exact boundary recorded for the displayed buffer. This also
@@ -9007,20 +9146,16 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
         DrawState state = drawn.state;
         VkDeviceSize vertex_base = drawn.vertex_base;
         std::uint32_t replay_count = drawn.count;
-        std::int32_t partner = -1;
-        std::uint32_t member = drawn.first_draw;
-        for (std::uint32_t i = drawn.first_draw; i < drawn.first_draw + drawn.draws; ++i) {
-            if (matching.newer_of[i] < 0) continue;
-            partner = matching.newer_of[i];
-            member = i;
-            break;
-        }
+        std::uint32_t pose_base = 0u;
+        const auto step = t > 0.0f ? replay_plan.next(drawn.first_draw, drawn.draws, matching, older.summaries,
+                                         newer.summaries, motion_guard && camera_motion.valid, stable_layers)
+                                   : interpolation::ReplayPlan::Step{};
+        const auto partner = step.partner;
         if (trace_interpolation && drawn.shadow != kNone && t > 0.0f) {
             ++interpolation_stats.shadow_draws;
             if (partner >= 0) ++interpolation_stats.shadow_pairs;
         }
-        if (partner < 0 && t > 0.0f && motion_guard && camera_motion.valid &&
-            older.summaries[drawn.first_draw].eligible) {
+        if (step.follow) {
             // A 3D draw without a partner (drawn only in the older frame, or
             // paired with a draw too far away to be itself) goes with the
             // camera and nothing else: left where the older frame drew it,
@@ -9031,12 +9166,10 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
                 interpolation::multiply(camera_at_t, interpolation::multiply(from.view, from.world));
             state.push.transform = interpolation::multiply(from.projection, eye);
             state.push.view_z = {eye[2], eye[6], eye[10], eye[14]};
-            transform_valid = false;
-            view_pair = projection_pair = world_pair = Pair{};
             ++followed;
         }
-        if (partner >= 0 && t > 0.0f) {
-            const interpolation::DrawSummary &from = older.summaries[member];
+        if (partner >= 0) {
+            const interpolation::DrawSummary &from = older.summaries[step.member];
             const interpolation::DrawSummary &to = newer.summaries[static_cast<std::size_t>(partner)];
             const ReplayGroup &next = newer.groups[newer.group_of[static_cast<std::size_t>(partner)]];
             // Eye space (view times world) is blended as a whole, following
@@ -9044,37 +9177,16 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             // and world apart let scenery swing on chords across a turn and
             // the followed character wobble against it. The world matrix is
             // still blended on its own for the lighting block.
-            bool changed = !transform_valid;
-            bool eye_changed = !transform_valid;
-            if (!view_pair.same(from.view, to.view)) {
-                view_pair = {&from.view, &to.view};
-                eye_changed = true;
-            }
-            if (!projection_pair.same(from.projection, to.projection)) {
-                projection = interpolation::blend_linear(from.projection, to.projection, t);
-                projection_pair = {&from.projection, &to.projection};
-                changed = true;
-            }
-            if (!world_pair.same(from.world, to.world)) {
-                world = interpolation::blend_affine(from.world, to.world, t, stable_turns);
-                world_pair = {&from.world, &to.world};
-                eye_changed = true;
-            }
-            if (eye_changed) {
-                view_world = interpolation::blend_eye(interpolation::multiply(from.view, from.world),
-                    interpolation::multiply(to.view, to.world), camera_motion, camera_at_t, t, stable_turns);
-                changed = true;
-            }
-            if (changed) {
-                transform = interpolation::multiply(projection, view_world);
-                transform_valid = true;
-            }
+            if (step.projection) projection = interpolation::blend_linear(from.projection, to.projection, t);
+            if (step.world) world = interpolation::blend_affine(from.world, to.world, t, stable_turns);
+            if (step.eye) view_world = replay_plan.eye_at(from, to, camera_motion, camera_at_t, t, stable_turns);
+            if (step.eye || step.projection) transform = interpolation::multiply(projection, view_world);
             state.push.transform = transform;
             state.push.view_z = {view_world[2], view_world[6], view_world[10], view_world[14]};
             // A texture that scrolls moves its offset a little each frame;
             // a flipbook jumps to its next cell, and a wrap by the whole
             // texture: both are held.
-            for (std::size_t axis = 2u; axis < 4u; ++axis) {
+            for (std::size_t axis = 2u; !step.texture_swap && axis < 4u; ++axis) {
                 const float a = drawn.state.push.uv_transform[axis];
                 const float b = next.state.push.uv_transform[axis];
                 if (a == b || drawn.state.push.uv_transform[axis - 2u] != next.state.push.uv_transform[axis - 2u])
@@ -9169,7 +9281,15 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
             if (drawn.skinned != kNone && next.skinned != kNone && next.vertex_count == drawn.vertex_count) {
                 const VkDeviceSize at = (scratch_at + 15u) & ~VkDeviceSize{15u};
                 const VkDeviceSize bytes = static_cast<VkDeviceSize>(drawn.vertex_count) * sizeof(GpuVertex);
-                if (at + bytes <= scratch_end) {
+                if (gpu_interpolation && !reference) {
+                    // Hold both source regions until this present retires. The
+                    // shader uses firstInstance as a word offset into binding 3.
+                    pose_base = static_cast<std::uint32_t>(next.vertex_base / sizeof(float));
+                    state.push.viewport[2] = -t;
+                    replay_regions |= 1u << static_cast<std::uint32_t>(next.vertex_base / kVertexBufferBytes);
+                    if (profile_interpolation) interpolation_stats.gpu_vertices += drawn.vertex_count;
+                } else if (at + bytes <= scratch_end) {
+                    if (profile_interpolation) interpolation_stats.cpu_vertices += drawn.vertex_count;
                     const GpuVertex *a = older.skinned.data() + drawn.skinned;
                     const GpuVertex *b = newer.skinned.data() + next.skinned;
                     auto *out = reinterpret_cast<GpuVertex *>(mapped + at);
@@ -9211,9 +9331,9 @@ void VulkanRenderer::Impl::replay(VkCommandBuffer commands, std::uint32_t slot, 
         if (drawn.index_buffer != VK_NULL_HANDLE) {
             vkCmdBindIndexBuffer(commands, drawn.index_buffer, drawn.index_base, VK_INDEX_TYPE_UINT16);
             vkCmdDrawIndexed(
-                commands, drawn.count, 1u, 0u, 0, drawn.raw ? static_cast<std::uint32_t>(vertex_base) : 0u);
+                commands, drawn.count, 1u, 0u, 0, drawn.raw ? static_cast<std::uint32_t>(vertex_base) : pose_base);
         } else {
-            vkCmdDraw(commands, replay_count, 1u, 0u, 0u);
+            vkCmdDraw(commands, replay_count, 1u, 0u, pose_base);
         }
         ++replayed;
     }
@@ -9231,6 +9351,7 @@ void VulkanRenderer::Impl::report_interpolation() {
     InterpolationStats &stats = interpolation_stats;
     const Clock::time_point now = Clock::now();
     if (now - stats.window_start < std::chrono::seconds(1)) return;
+    collect_match();
     const auto ms = [](Clock::duration duration) {
         return std::chrono::duration<double, std::milli>(duration).count();
     };
@@ -9252,6 +9373,16 @@ void VulkanRenderer::Impl::report_interpolation() {
     const double frames_now = std::max(1u, stats.frames);
     const std::uint32_t reasons_known =
         stats.plain_newest + stats.plain_oldest + stats.plain_cut + stats.plain_textures;
+    if (profile_interpolation) {
+        const double replays = std::max(1u, stats.prepared + stats.reused);
+        std::printf(
+            "[interp-profile] match %.3f ms/frame, replay CPU %.3f ms, GPU %.3f ms (%u samples), "
+            "plans %u prepared %u reused, vertices/replay CPU %.0f GPU %.0f, match wait %.3f ms, oversleep %.3f ms max, %u late wakes\n",
+            ms(stats.match_time) / frames_now, ms(stats.replay_time) / replays,
+            stats.gpu_samples ? stats.gpu_ms / stats.gpu_samples : 0.0, stats.gpu_samples, stats.prepared, stats.reused,
+            static_cast<double>(stats.cpu_vertices) / replays, static_cast<double>(stats.gpu_vertices) / replays,
+            ms(stats.match_wait) / frames_now, ms(stats.max_oversleep), stats.late_wakes);
+    }
     if (trace_interpolation) {
         if (stats.shadow_draws)
             std::printf("[interp] actor shadows: %u/%u matched, %u changed silhouettes blended\n", stats.shadow_pairs,
@@ -9365,14 +9496,15 @@ std::vector<std::uint32_t> VulkanRenderer::Impl::read_image(VkImage image) {
 // picture, pixel for pixel; with MHP3RD_SCREENSHOT_DIR it also writes both,
 // the frame halfway to the newer one and the newer frame as BMPs.
 void VulkanRenderer::Impl::check_replay() {
+    collect_match();
     if (!older_frame.valid || !older_frame.recorded || !newer_frame.recorded || !older_picture_valid ||
         matching.cut != nullptr || destroyed_texture_clock > older_frame.texture_clock)
         return;
     std::string error;
     if (blend_targets[0].color == VK_NULL_HANDLE && !create_target(blend_targets[0], error)) return;
     vkDeviceWaitIdle(device);
-    const auto draw = [&](float t) {
-        run_commands([&](VkCommandBuffer commands) { replay(commands, 0u, t); });
+    const auto draw = [&](float t, bool reference = false) {
+        run_commands([&](VkCommandBuffer commands) { replay(commands, 0u, t, reference); });
         return read_image(blend_targets[0].color);
     };
     const std::vector<std::uint32_t> older_pixels = read_image(pictures[newer_picture ^ 1u].color);
@@ -9394,11 +9526,26 @@ void VulkanRenderer::Impl::check_replay() {
     };
     write("_older.bmp", older_pixels);
     write("_again.bmp", replayed);
-    write("_half.bmp", draw(0.5f));
+    const auto half = draw(0.5f);
+    write("_half.bmp", half);
+    if (gpu_interpolation || cache_interpolation) {
+        // Compare the same pair and blend factor, independent of present timing.
+        const auto cpu = draw(0.5f, true);
+        if (!cpu.empty() && cpu.size() == half.size()) {
+            std::size_t changed = 0;
+            for (std::size_t i = 0; i < cpu.size(); ++i)
+                if (cpu[i] != half[i]) ++changed;
+            std::printf("[interp] midpoint check at frame %llu: %zu of %zu pixels differ from CPU replay\n",
+                static_cast<unsigned long long>(frames), changed, cpu.size());
+            if (changed) write("_reference.bmp", cpu);
+        }
+    }
     write("_newer.bmp", read_image(pictures[newer_picture].color));
 }
 
 void VulkanRenderer::Impl::reset_interpolation() {
+    collect_match();
+    replay_plan.clear();
     recording_frame.clear();
     newer_frame.clear();
     older_frame.clear();
@@ -9572,14 +9719,18 @@ bool VulkanRenderer::present(
         impl.frame_ui = impl.ui_draw_data;
         impl.ui_draw_data = nullptr;
         const std::int64_t moment_us = moment ? to_us(*moment) : to_us(now);
-        impl.finish_interpolated_frame(source, impl.presented_target, moment_us);
+        // Normally the GPU starts while the CPU matches the frozen pair.
+        // The comparison mode does the same work in the opposite order.
+        static const bool submit_early = std::getenv("MHP3RD_NO_EARLY_SUBMIT") == nullptr;
+        const bool copied = impl.record_interpolated_frame(source, impl.presented_target, moment_us);
+        if (copied && !submit_early) impl.start_match();
         impl.submit_frame();
+        if (copied && submit_early) impl.start_match();
         ++impl.frames;
         impl.present_clock.set_presents_per_frame(pacing::presents_per_frame(impl.governor.rate()));
         if (impl.present_clock.flip(moment_us, to_us(now))) impl.governor.restart();
         impl.cycle_active = impl.newer_picture_valid;
-        static const bool check = std::getenv("MHP3RD_CHECK_REPLAY") != nullptr;
-        if (check && impl.frames % 150u == 0u) impl.check_replay();
+        if (impl.verify_replay && impl.frames % 150u == 0u) impl.check_replay();
         impl.report_interpolation();
         impl.follow_window();
         // A present due now is made at once; it counts itself.
@@ -9624,12 +9775,33 @@ void VulkanRenderer::present_until(std::chrono::steady_clock::time_point wake) {
         const std::optional<std::int64_t> due = impl.present_clock.next_due();
         if (!due) return;
         const Clock::time_point at{std::chrono::microseconds(*due)};
-        if (at > wake) return;
         const Clock::time_point now = Clock::now();
         if (at > now) {
-            std::this_thread::sleep_until(at);
-            perf::add_pacing_time(Clock::now() - now);
+            const auto deadline = std::min(at, wake);
+            if (deadline <= now) return;
+#if defined(_WIN32)
+            // While the game is idle, Windows can round a short sleep up
+            // past an entire display interval. Use SDL's nanosecond timer
+            // for the presentation and for the final part of the idle wait.
+            static const bool fine_wait = std::getenv("MHP3RD_NO_FINE_PACING") == nullptr;
+            if (fine_wait) {
+                const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count();
+                SDL_DelayNS(static_cast<Uint64>(ns));
+            } else
+#endif
+            {
+                if (at > wake) return;
+                std::this_thread::sleep_until(at);
+            }
+            const auto end = Clock::now();
+            perf::add_pacing_time(end - now);
+            if (impl.profile_interpolation) {
+                auto &stats = impl.interpolation_stats;
+                stats.max_oversleep = std::max(stats.max_oversleep, end - deadline);
+                if (end > deadline + std::chrono::milliseconds(2)) ++stats.late_wakes;
+            }
         }
+        if (at > wake) return;
         // A present not made (the display had no image free) ends the wait's
         // presents: the next ones would find none either.
         if (!impl.poll_presents(Clock::now(), true, true)) return;
@@ -9798,6 +9970,7 @@ void VulkanRenderer::shutdown() {
         return;
     }
     Impl &impl = *impl_;
+    if (impl.match_pending.valid()) impl.match_pending.wait();
     vkDeviceWaitIdle(impl.device);
     // The interface may still be up when the game quits from its menu.
     if (impl.ui_ready && ImGui::GetCurrentContext() != nullptr) ImGui_ImplVulkan_Shutdown();
@@ -9846,7 +10019,7 @@ void VulkanRenderer::shutdown() {
         std::cout << "[render] " << impl.pipelines_prewarm_used << " pipelines came from the background prewarm\n";
     impl.report_pipelines(true);
     impl.pending_textures.clear();
-    impl.decode_pool.reset();
+    impl.worker_pool.reset();
     if (impl.pipeline_cache != VK_NULL_HANDLE) vkDestroyPipelineCache(impl.device, impl.pipeline_cache, nullptr);
     impl.pipeline_cache = VK_NULL_HANDLE;
     for (auto &[key, pipeline] : impl.pipelines) vkDestroyPipeline(impl.device, pipeline, nullptr);

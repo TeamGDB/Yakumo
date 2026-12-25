@@ -23,6 +23,7 @@ class ShaderToolTests(unittest.TestCase):
     def test_all_renderer_variants_compile_into_named_spirv_arrays(self):
         directory = ROOT / 'profiles/mhp3rd/host/gpu/shaders'
         variants = {'Ge': 'ge.vert', 'Raw': 'GE_RAW_VERTICES@ge.vert',
+                    'Blend': 'GE_BLEND_VERTICES@ge.vert',
                     'Checked': 'GE_RAW_VERTICES,GE_CHECK_DECODE@ge.vert',
                     'Fragment': 'ge.frag', 'Plain': 'GE_NO_SPECIALIZATION@ge.frag',
                     'PlainAlphaFree': 'GE_NO_SPECIALIZATION,GE_NO_ALPHA_TEST@ge.frag',

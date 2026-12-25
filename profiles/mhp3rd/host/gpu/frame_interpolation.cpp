@@ -650,12 +650,113 @@ Matrix rigid_at(const RigidMotion &motion, float t) noexcept {
 
 Matrix blend_eye(const Matrix &older, const Matrix &newer, const RigidMotion &camera, const Matrix &camera_at_t,
     float t, bool stable_turns) noexcept {
-    if (older == newer) return older;
-    if (!camera.valid) return blend_affine(older, newer, t, stable_turns);
-    // The newer transform as the older camera would have seen it, then the
-    // camera's own motion a fraction of the way.
-    const Matrix own = multiply(camera.inverse, newer);
-    return multiply(camera_at_t, blend_affine(older, own, t, stable_turns));
+    return EyeMotion(older, newer, camera).at(camera_at_t, t, stable_turns);
+}
+
+EyeMotion::EyeMotion(const Matrix &older, const Matrix &newer, const RigidMotion &camera) noexcept
+    : from(older), to(newer), fixed(older == newer), follows(camera.valid && !fixed) {
+    // The newer transform as the older camera would have seen it.
+    if (follows) to = multiply(camera.inverse, newer);
+}
+
+Matrix EyeMotion::at(const Matrix &camera_at_t, float t, bool stable_turns) const noexcept {
+    if (fixed) return from;
+    const Matrix own = blend_affine(from, to, t, stable_turns);
+    return follows ? multiply(camera_at_t, own) : own;
+}
+
+namespace {
+
+// An animated water layer may change texture pages. Borrow only its
+// transform to keep its depth aligned with the other passes. An estimated
+// camera can put one layer just in front of the other.
+void match_texture_swap(ReplayPlan::Step &step, const ReplayPlan::Step &previous, const DrawSummary &from,
+    const std::vector<DrawSummary> &newer) {
+    if (!from.eligible || from.skinned || !from.texture_address || !from.count) return;
+    // The last matched draw accounts for insertions earlier in the frame.
+    const auto candidate = previous.partner < 0
+        ? static_cast<std::size_t>(step.member)
+        : static_cast<std::size_t>(previous.partner) + (step.member - previous.member);
+    if (candidate >= newer.size()) return;
+    const auto &to = newer[candidate];
+    if (!to.eligible || to.skinned || !to.texture_address || from.texture_address == to.texture_address) return;
+    if (from.vertex_address != to.vertex_address || from.index_address != to.index_address ||
+        from.vertex_type != to.vertex_type || from.primitive != to.primitive || from.count != to.count ||
+        from.world != to.world || from.projection != to.projection)
+        return;
+    step.partner = static_cast<std::int32_t>(candidate);
+    step.texture_swap = true;
+}
+
+void mark_transform_changes(ReplayPlan::Step &step, const ReplayPlan::Step &previous,
+    const std::vector<DrawSummary> &older, const std::vector<DrawSummary> &newer) {
+    if (previous.partner < 0) {
+        step.projection = step.world = step.eye = true;
+        return;
+    }
+    const auto &from = older[step.member], &to = newer[static_cast<std::size_t>(step.partner)];
+    const auto &last_from = older[previous.member], &last_to = newer[static_cast<std::size_t>(previous.partner)];
+    const auto changed = [&](Matrix DrawSummary::*field) {
+        return std::memcmp(&(from.*field), &(last_from.*field), sizeof(Matrix)) != 0 ||
+            std::memcmp(&(to.*field), &(last_to.*field), sizeof(Matrix)) != 0;
+    };
+    step.projection = changed(&DrawSummary::projection);
+    step.world = changed(&DrawSummary::world);
+    step.eye = step.world || changed(&DrawSummary::view);
+}
+
+} // namespace
+
+void ReplayPlan::clear() noexcept {
+    steps_.clear();
+    eyes_.clear();
+}
+
+void ReplayPlan::begin(bool cache) noexcept {
+    if (!cache) clear();
+    cache_ = cache;
+    step_ = eye_ = 0;
+    previous_ = {};
+}
+
+ReplayPlan::Step ReplayPlan::next(std::uint32_t first, std::uint32_t count, const Matching &matching,
+    const std::vector<DrawSummary> &older, const std::vector<DrawSummary> &newer, bool follow_unmatched,
+    bool stable_layers) {
+    if (step_ < steps_.size()) return steps_[step_++];
+    Step step{};
+    step.member = first;
+    for (auto i = first; i < first + count; ++i) {
+        if (matching.newer_of[i] < 0) continue;
+        step.member = i;
+        step.partner = matching.newer_of[i];
+        break;
+    }
+    // Never override a motion rejection or a match from another group member.
+    if (stable_layers && follow_unmatched && step.partner < 0 && matching.newer_of[first] == Matching::kNoPartner)
+        match_texture_swap(step, previous_, older[first], newer);
+    if (step.partner < 0) {
+        step.follow = follow_unmatched && older[first].eligible;
+        // A camera-only draw disturbs the current transform. A 2D
+        // overlay has its own push constants and leaves it reusable.
+        if (step.follow) previous_ = {};
+    } else {
+        mark_transform_changes(step, previous_, older, newer);
+        previous_ = step;
+    }
+    if (cache_) {
+        steps_.push_back(step);
+        ++step_;
+    }
+    return step;
+}
+
+Matrix ReplayPlan::eye_at(const DrawSummary &from, const DrawSummary &to, const RigidMotion &camera,
+    const Matrix &camera_at_t, float t, bool stable_turns) {
+    if (eye_ < eyes_.size()) return eyes_[eye_++].at(camera_at_t, t, stable_turns);
+    const Matrix a = multiply(from.view, from.world), b = multiply(to.view, to.world);
+    if (!cache_) return blend_eye(a, b, camera, camera_at_t, t, stable_turns);
+    ++eye_;
+    return eyes_.emplace_back(a, b, camera).at(camera_at_t, t, stable_turns);
 }
 
 } // namespace mhp3rd::gpu::interpolation
