@@ -624,8 +624,16 @@ void AdaptiveControls::finger_down(std::uint64_t id, Point at, std::uint64_t ms)
             (*e == E::Attack || *e == E::LeftFire || *e == E::Special || *e == E::Evade || *e == E::Interact ||
                 *e == E::ItemBar))
             return;
+        // The first contact owns the face buttons, including pending shots and short tap pulses.
+        // After the queue drains, L can stay held until the swipe lifts and the game reads a release.
+        if (ranged_profile(attack_profile())) {
+            if (*e == E::ItemBar && (attack_.held() || attack_.output(ms).buttons || fire_phase_ != FirePhase::Idle))
+                return;
+            if ((*e == E::Attack || *e == E::LeftFire) && (item_owner_ || item_count_ || item_gap_ || item_lead_reads_))
+                return;
+        }
         if (bowgun_aiming() && (*e == E::Alternate || *e == E::ItemBar || *e == E::Evade || *e == E::Interact)) {
-            if ((*e == E::Alternate || *e == E::ItemBar) && (attack_.held() || attack_.output(ms).buttons)) return;
+            if (*e == E::Alternate && (attack_.held() || attack_.output(ms).buttons)) return;
             stop_bowgun_aim();
         }
         if (bow_toggle_available() && !commands_) {

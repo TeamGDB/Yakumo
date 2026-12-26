@@ -1113,6 +1113,87 @@ void remaining_weapon_profiles() {
     bow.end(1, 2010, false);
     check(bow.output(2010).buttons == 0, "an upward charged gesture releases without a second shot pulse");
 }
+void ranged_item_ownership() {
+    using P = AttackProfile;
+    using E = AdaptiveElement;
+    for (auto profile : {P::LightBowgun, P::HeavyBowgun, P::Bow}) {
+        AdaptiveControls c;
+        c.set_layout(default_adaptive_layout(), {0, 0, 1000, 600}, 1);
+        c.set_attack_profile(profile);
+        c.set_weapon_posture(WeaponPosture::Drawn);
+        const auto attack = c.placed(E::Attack).centre, items = c.placed(E::ItemBar).centre;
+        const auto shot = profile == P::Bow ? 0x1000 : 0x2000;
+        // Combine the same three touch sources, in order, as the renderer.
+        const auto read = [&](std::uint64_t ms, bool advance = true) {
+            auto bits = c.buttons(ms);
+            bits |= c.sample_item_buttons(advance);
+            bits |= c.sample_fire_buttons(advance);
+            return bits;
+        };
+        c.finger_down(1, attack, 100);
+        check(read(220) == shot, "outside aim the held shot or draw reaches the pad");
+        c.finger_down(2, items, 230);
+        c.finger_move(2, {items.x + 60, items.y}, 240);
+        c.finger_up(2, 250);
+        for (int i = 0; i < 13; ++i)
+            check(read(260 + i) == shot, "an item swipe cannot add L or break an existing shot or charge");
+        c.finger_up(1, 300);
+        check(read(300) == 0, "lifting the attack leaves no deferred item request");
+
+        c.finger_down(2, items, 400);
+        c.finger_down(1, attack, 410);
+        c.finger_move(2, {items.x + 60, items.y}, 420);
+        c.finger_up(2, 430);
+        check(read(550, false) == 0x0100, "the initial item contact owns the pad before swipe recognition");
+        for (int i = 0; i < 10; ++i) check(read(560 + i) == 0x0100, "items prepare with L alone for ten reads");
+        for (int i = 0; i < 3; ++i) check(read(570 + i) == 0x2100, "one right swipe sends only L plus Circle");
+        check(read(580) == 0, "item selection releases both buttons");
+        c.finger_up(1, 590);
+        check(read(590) == 0, "a rejected shot cannot resume or pulse after selection");
+
+        // A pending attack owns its recognition window and the entire short-tap pulse.
+        c.finger_down(1, attack, 600);
+        c.finger_down(2, items, 610);
+        c.finger_up(2, 620);
+        c.finger_up(1, 630);
+        c.finger_down(2, items, 714);
+        c.finger_move(2, {items.x + 60, items.y}, 714);
+        c.finger_up(2, 714);
+        check(read(714) == shot, "neither pending nor pulsed attacks admit item gestures");
+
+        // Queue two swipes after pulse expiry. Try fresh shots during preparation and release.
+        for (int side : {1, -1}) {
+            c.finger_down(2, items, 715);
+            c.finger_move(2, {items.x + side * 60.f, items.y}, 715);
+            c.finger_up(2, 715);
+        }
+        const auto tap_attack = [&](std::uint64_t ms) {
+            c.finger_down(1, attack, ms);
+            c.finger_up(1, ms + 1);
+        };
+        tap_attack(720);
+        for (int i = 0; i < 10; ++i) check(read(730 + i) == 0x0100, "queued selection still owns L preparation");
+        for (int i = 0; i < 3; ++i) check(read(740 + i) == 0x2100, "first queued swipe selects right");
+        check(read(750) == 0x0100, "the gap between swipes releases the face buttons");
+        for (int i = 0; i < 3; ++i) check(read(760 + i) == 0x8100, "second queued swipe selects left");
+        check(read(770, false) == 0, "a preview cannot consume the release");
+        tap_attack(780);
+        check(read(790) == 0, "a new shot cannot consume the final released sample");
+        tap_attack(800);
+        check(read(810) == shot, "a fresh shot works immediately after release");
+
+        c.finger_down(2, items, 1000);
+        c.finger_move(2, {items.x + 60, items.y}, 1010);
+        for (int i = 0; i < 14; ++i) (void)read(1020 + i);
+        tap_attack(1040);
+        check(read(1050) == 0x0100, "a held swipe still owns L after the queue drains");
+        c.finger_up(2, 1060);
+        tap_attack(1070);
+        check(read(1080) == 0, "lifting a kept-open swipe also requires a clean release");
+        tap_attack(1090);
+        check(read(1100) == shot, "lifting a kept-open swipe restores fire after release");
+    }
+}
 void ranged_controls() {
     using P = AttackProfile;
     using E = AdaptiveElement;
@@ -2354,6 +2435,7 @@ int main() {
     scope_and_reload_controls();
     combo_swipe_choices();
     directional_weapon_actions();
+    ranged_item_ownership();
     ranged_controls();
     compact_commands();
     command_commit_contract();
