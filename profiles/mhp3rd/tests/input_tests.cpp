@@ -574,6 +574,44 @@ void test_lead_in() {
         "buttons from single inputs, L + □ held by hand included, pass unchanged");
 }
 
+void test_wheel_items() {
+    Bindings keys{};
+    keys[static_cast<std::size_t>(Action::ItemLeft)][0] = single(kWheelUp);
+    keys[static_cast<std::size_t>(Action::ItemRight)][0] = single(kWheelDown);
+    const Table table{keys, {}, false};
+    const auto scroll = [&](std::initializer_list<float> steps) {
+        WheelInput wheel;
+        Resolver resolver;
+        LeadIn lead;
+        for (const float delta : steps) wheel.push(delta);
+        std::vector<std::uint32_t> edges;
+        std::uint32_t previous = 0;
+        // Pump twice per 30 Hz pad read. Only the reads count toward L and the release.
+        for (unsigned tick = 0; tick < 180; ++tick) {
+            const auto now = tick * 1000u / 60u;
+            const bool advance = tick % 2 == 0;
+            wheel.update(now);
+            const auto state =
+                resolver.update(table, [&](Binding b) { return wheel.held(b); }, now, kDefaultChordWindowMs);
+            const auto buttons = lead.apply(state.buttons, lead_requested(table, resolver.targets()), advance);
+            if (!advance) continue;
+            if (tick / 2 < kLeadReads) check(buttons == kLeadButton, "wheel items prepare L on game reads");
+            if ((buttons & 0xA000u) && buttons != previous) {
+                check((previous & 0xA000u) == 0, "a game read releases both faces between wheel steps");
+                edges.push_back(buttons);
+            }
+            previous = buttons;
+        }
+        check(previous == 0, "wheel items release after the last step");
+        return edges;
+    };
+    using Edges = std::vector<std::uint32_t>;
+    check(scroll({-2}) == Edges{0x2100, 0x2100}, "two downward detents produce two Item Right presses");
+    check(scroll({-1, 1}) == Edges{0x2100, 0x8100}, "opposite detents press Right then Left separately");
+    check(scroll({2, -2, 1}) == Edges{0x8100, 0x8100, 0x2100, 0x2100, 0x8100},
+        "mixed bursts retain every detent in order");
+}
+
 void test_mouse_turn() {
     MouseTurn t = mouse_turn(10.0f, -20.0f, 0.1f, false, false, 1.0f);
     check(std::fabs(t.yaw - 1.0f) < 1e-5f && std::fabs(t.pitch + 2.0f) < 1e-5f,
@@ -633,6 +671,7 @@ void test_wheel_bindings() {
 
 int main() {
     test_wheel_bindings();
+    test_wheel_items();
     test_names();
     test_settings_spelling();
     test_presets();
