@@ -1264,6 +1264,7 @@ if(MHP3RD_RENDERER_TESTS)
     add_dependencies(mhp3rd_renderer_ui_tests mhp3rd_shaders mhp3rd_version)
     target_sources(mhp3rd_renderer_ui_tests PRIVATE "${MHP3RD_NIDS_INC}")
     target_compile_definitions(mhp3rd_renderer_ui_tests PRIVATE MHP3RD_HAS_RENDERER=1 MHP3RD_HAS_SDL_AUDIO=1 MHP3RD_HAS_SDL=1
+        MHP3RD_RENDERER_TESTS=1
         PSPRECOMP_TEST_NIDS_CSV="${PROJECT_SOURCE_DIR}/configs/nids.csv")
     target_include_directories(mhp3rd_renderer_ui_tests PRIVATE
         "${MHP3RD_PROFILE_DIR}/host" "${MHP3RD_PROFILE_DIR}/third_party"
@@ -1341,6 +1342,10 @@ if(MHP3RD_RENDERER_TESTS)
         add_test(NAME mhp3rd_renderer_gpu_interpolation_tests COMMAND mhp3rd_renderer_ui_tests --primitives)
         set_tests_properties(mhp3rd_renderer_gpu_interpolation_tests PROPERTIES
             TIMEOUT 90 ENVIRONMENT "MHP3RD_GPU_INTERPOLATION=1;MHP3RD_GPU_COMPAT=off")
+        add_custom_target(mhp3rd_renderer_blend_fallback_tests DEPENDS mhp3rd_renderer_ui_tests)
+        add_test(NAME mhp3rd_renderer_blend_fallback_tests COMMAND mhp3rd_renderer_ui_tests --blend-fallback)
+        set_tests_properties(mhp3rd_renderer_blend_fallback_tests PROPERTIES
+            TIMEOUT 45 ENVIRONMENT "MHP3RD_GPU_INTERPOLATION=1;MHP3RD_GPU_COMPAT=auto")
         foreach(mode IN ITEMS async_match serial_replay)
             add_custom_target(mhp3rd_renderer_${mode}_tests DEPENDS mhp3rd_renderer_ui_tests)
             add_test(NAME mhp3rd_renderer_${mode}_tests COMMAND mhp3rd_renderer_ui_tests --primitives)
