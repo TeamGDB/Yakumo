@@ -20,6 +20,7 @@
 
 A native port of **Monster Hunter Portable 3rd HD Ver.** made by static recompilation: the game's PSP code is translated ahead of time into C++ and compiled for your machine, then run on a reimplementation of the PSP system software. It is not an emulator — there is no interpreter or JIT at the heart of it — and it is not a decompilation.
 
+> [!IMPORTANT]
 > **This project does not include any game assets.** You must provide the files from your own legally obtained copy of Monster Hunter Portable 3rd HD Ver. (`NPJB-40001`) to install or build Yakumo.
 
 ## Legal disclaimer
@@ -29,9 +30,7 @@ A native port of **Monster Hunter Portable 3rd HD Ver.** made by static recompil
 >
 > Monster Hunter, Monster Hunter Portable 3rd HD Ver., CAPCOM, PlayStation, PSP, and all related trademarks, game assets, artwork, audio, characters, and other intellectual property belong to their respective owners.
 >
-> **Yakumo** does not include any game assets or original game files: no disc image, no copy of the game's executable or data, and no textures, models, audio or video from the game. You must provide the files from your own legally obtained copy of Monster Hunter Portable 3rd HD Ver. to install or build **Yakumo**; the installer checks that copy and accepts only the original release.
->
-> To use **Yakumo**, users must provide the required files from their own legally obtained copy of Monster Hunter Portable 3rd HD Ver. for PlayStation 3.
+> **Yakumo** does not include any original game files or assets, such as the disc image, executable, game data, textures, models, audio or video. To install, build or use **Yakumo**, you must provide the required files from your own legally obtained copy of Monster Hunter Portable 3rd HD Ver. for PlayStation 3. The installer checks your copy and accepts only the original release.
 >
 > Users are solely responsible for obtaining, dumping, extracting, and using their game copy in accordance with the laws applicable in their jurisdiction.
 >
@@ -45,41 +44,24 @@ A native port of **Monster Hunter Portable 3rd HD Ver.** made by static recompil
 >
 > **Yakumo** provides the software, not the game. You must provide your own legally obtained copy.
 
-## Status: playable
-
-You can load a save copied from a PSP or start a new game, hunt, play with other hunters and save your progress, with music, movies and lighting. The game simulation stays at the PSP's 30 frames per second; optional frame interpolation presents it at 45, 60, 90, 120 or the display's refresh rate without changing game speed. Loads are shorter than on a PSP: while the game loads in silence, it runs ahead of real time (*Fast loading*, on by default).
-
-| Works | Missing or rough |
-| --- | --- |
-| Booting, menus, character creation, the village and hunting areas | |
-| Saves in the PSP's own format, including saves and downloaded quests copied from a PSP; import, export and backups from the menu | Curved surfaces (#10); the save-data dialogs draw nothing yet (#33) |
-| Vulkan graphics: models, animation, textures, transparency, lighting and fog; adjustable internal resolution, arbitrary window shapes and frame interpolation | |
-| PPSSPP-compatible HD texture packs, installed from the menu or copied into the data directory | |
-| Mods in the community's mhp3reload format: file replacements and patches, managed from the menu (see the [profile README](profiles/mhp3rd/README.md#mods)) | Code mods (#81) |
-| Sound effects, streamed music and cutscene movies | |
-| Fully rebindable keyboard and mouse controls; gamepads with an analog right-stick camera and aim, control presets and button-combination binds | |
-| Yakumo's in-game menu, first-run setup, file browser and on-screen keyboard, all usable with a gamepad, keyboard or mouse | |
-| All 355 code overlays recompiled | |
-| Multiplayer: through the ad hoc servers PSP players use, or hosted from the game on a LAN or VPN | |
-
-Tested on macOS (Apple Silicon, Vulkan through MoltenVK), on a Steam Deck in Game Mode with native Vulkan and the built-in controls, and on Windows 11 with MSVC.
-
-The state of each part of the game on each platform is in [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
-
 ## Play
 
 ### ⬇️ [Download the latest stable release](https://github.com/TeamGDB/Yakumo/releases/latest)
 
+### ⬇️ [Download the latest nightly build](https://github.com/TeamGDB/Yakumo-nightly/releases/latest)
+
+**Nightly builds are experimental.** Back up your saves before installing one. On Android, the nightly updates your existing Yakumo installation.
+
 A prebuilt release needs nothing but your disc image. Pick the file for your device from the release's **Assets**, start it, and point the first-run setup at your image: it checks the image, prepares the game from it and keeps everything in a per-user directory. Updating keeps your settings and saves.
 
-| Device | File | Install |
+| Device | Stable release file | Install |
 | --- | --- | --- |
 | **Windows** (x86-64) | `yakumo-…-windows-x86_64.zip` | Unzip it anywhere and run `Yakumo.exe`. Its data goes to `%APPDATA%`. From v0.7.0 there is also a `…-portable.zip` that keeps everything (settings, saves, the prepared game) in a `data` folder next to `Yakumo.exe`, e.g. on a USB drive; see [Portable copy](profiles/mhp3rd/README.md#portable-copy). |
 | **Steam Deck and Linux** | `yakumo-…-linux-x86_64.flatpak` (or the portable `.tar.gz`) | Install the Flatpak, start Yakumo, and add it to Steam for Game Mode. [`docs/LINUX.md`](docs/LINUX.md) covers installing, the first start, Game Mode, where saves live, updating and uninstalling. |
 | **Android** (64-bit, Android 10+, Vulkan 1.1) | `yakumo-…-android-arm64.apk` | Open the APK on the phone and allow installing it. On the first start it takes your `.iso` through Android's file picker and copies it into the app (about 1.3 GB besides the app's 0.8 GB). Touch controls are drawn over the game; gamepads work too. |
 | **macOS** (Apple Silicon, macOS 13+) | `yakumo-…-macos-arm64.dmg` | Open the disk image and drag Yakumo to Applications. It is not notarized by Apple, so macOS asks you to allow it once. [`docs/MACOS.md`](docs/MACOS.md) covers installing, the first start, where saves live, updating and uninstalling. |
 
-**Test builds.** The [releases page](https://github.com/TeamGDB/Yakumo/releases) also lists test builds, marked *(test)* (older ones *(unstable)*) and published as pre-releases. They carry the newest changes and may have new bugs: install one only if you want to help test. If you just want to play, use the latest stable release above.
+The [releases page](https://github.com/TeamGDB/Yakumo/releases) also lists pre-releases marked *(test)*. Older builds use the label *(unstable)*.
 
 ## Community translations
 
@@ -120,15 +102,9 @@ The full instructions, including every setting, are in [`profiles/mhp3rd/README.
 
 ## Controls
 
-On a gamepad the buttons are where you expect them: on a PlayStation pad circle confirms and cross backs out, as the game's prompts say, and the right stick drives the camera and aiming. Control presets (Default, Modern with attacks on the triggers, Left-handed, Classic keyboard, and your own) cover every control, and any of them can be bound to a single button or a combination such as L1 + ○. Keyboard and mouse play is complete; by default WASD moves, the mouse controls the camera, and its buttons attack. The full tables are in the [profile README](profiles/mhp3rd/README.md#running).
+Open the Yakumo menu with <kbd>Esc</kbd> on the keyboard, <kbd>L3</kbd> + <kbd>R3</kbd> on a gamepad, or the on-screen menu button. Under **Controls**, you can remap buttons and choose a touch layout.
 
-Esc, or both sticks pressed together (L3+R3), opens Yakumo's own menu. It holds video, audio, control, network and save settings, including aspect ratio, frame rate, internal resolution and HD texture pack import. The first start sets the game up from your disc image in the same window, and works with a gamepad alone.
-
-## Roadmap
-
-- Android on real phones: device testing, graphics drivers and performance ([#127](https://github.com/TeamGDB/Yakumo/issues/127), [#17](https://github.com/TeamGDB/Yakumo/issues/17))
-- One consistent visual style across Yakumo's setup screens, menus and overlays ([#33](https://github.com/TeamGDB/Yakumo/issues/33))
-- Touch controls for gameplay, menus, camera movement and aiming
+[Keyboard and mouse](profiles/mhp3rd/README.md#keyboard-and-mouse) · [Gamepad](profiles/mhp3rd/README.md#gamepad) · [Touch screen](profiles/mhp3rd/README.md#touch-screen)
 
 ## How it works
 
