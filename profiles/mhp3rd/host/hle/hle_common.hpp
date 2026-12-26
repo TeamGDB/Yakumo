@@ -71,6 +71,8 @@ void register_sysmem(HleRegistrar &hle);
 void register_io(HleRegistrar &hle, const std::filesystem::path &disc_image, const std::filesystem::path &memory_stick);
 void register_system(HleRegistrar &hle);
 void register_media(HleRegistrar &hle);
+// Display list runs held for HUD and photo replay across the current and last frames.
+[[nodiscard]] std::size_t ge_replay_run_count();
 void register_atrac(HleRegistrar &hle);
 void register_mpeg(HleRegistrar &hle);
 void register_font(HleRegistrar &hle);

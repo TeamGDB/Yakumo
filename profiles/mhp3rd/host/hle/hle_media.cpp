@@ -112,9 +112,7 @@ struct MediaState {
 #if defined(MHP3RD_HAS_RENDERER)
     std::unique_ptr<gpu::VulkanRenderer> renderer;
 #endif
-    // While the free camera flies: the GE's state when the frame's first
-    // display list started and every run of a list since, so the photo mode
-    // can draw the frame again from another place (replay_frame).
+    // HUD edits and photo mode replay the frame from its initial GE state.
     struct ListRun {
         std::uint32_t pc{};
         std::uint32_t stall{};
@@ -169,11 +167,15 @@ void run_ge_list(Runtime &rt, std::uint32_t id) {
     if (found == media().ge_lists.end()) return;
     const perf::Clock::time_point start = perf::Clock::now();
     GeList &list = found->second;
-    if (camera::free_camera_active() || gpu::hud::layout_enabled()) {
+#if defined(MHP3RD_HAS_RENDERER)
+    // Only a renderer-backed flip can consume a replay recording.
+    gpu::VulkanRenderer *const active = active_renderer();
+    if (active && (camera::free_camera_active() || gpu::hud::layout_enabled())) {
         MediaState::FrameRecording &recording = media().recording;
         if (!recording.start) recording.start = media().ge;
         recording.runs.push_back({list.pc, list.stall});
     }
+#endif
     const GeCallback *callback = nullptr;
     if (const auto cb = media().ge_callbacks.find(list.callback); cb != media().ge_callbacks.end())
         callback = &cb->second;
@@ -189,8 +191,8 @@ void run_ge_list(Runtime &rt, std::uint32_t id) {
         kernel().queue_interrupt(std::move(call));
     });
 #if defined(MHP3RD_HAS_RENDERER)
-    if (media().renderer && media().renderer->available()) {
-        gpu::VulkanRenderer &renderer = *media().renderer;
+    if (active) {
+        gpu::VulkanRenderer &renderer = *active;
         const psprecomp::GuestMemory &memory = rt.memory();
         renderer.begin_display_list();
         media().ge.set_raw_vertices(renderer.gpu_decode(), renderer.check_gpu_decode());
@@ -491,6 +493,9 @@ void present_frame(Runtime &rt) {
 #endif
 #if defined(MHP3RD_HAS_RENDERER)
     if (!media().renderer || !media().renderer->available()) {
+        // The renderer may have stopped between recording a list and this flip.
+        if (media().recording.start) media().recording = {};
+        if (media().last_frame.start) media().last_frame = {};
         perf::end_frame(kernel().now_us());
         return;
     }
@@ -976,6 +981,10 @@ void register_media(HleRegistrar &hle) {
     register_display_ctrl(hle);
     register_ge(hle);
     register_audio(hle);
+}
+
+std::size_t ge_replay_run_count() {
+    return media().recording.runs.size() + media().last_frame.runs.size();
 }
 
 #if defined(MHP3RD_HAS_RENDERER)

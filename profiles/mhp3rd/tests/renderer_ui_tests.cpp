@@ -1965,6 +1965,7 @@ public:
     }
 };
 void media_renderer_contracts(MediaFixture &fixture, gpu::VulkanRenderer &renderer) {
+    clear_environment("MHP3RD_HUD_LAYOUT");
     auto &memory = fixture.runtime.memory();
     constexpr std::uint32_t frame = 0x08840000, list = 0x08810000, vertices = 0x08830000;
     expect(fixture.call("sceDisplay", "sceDisplaySetMode", {0, 480, 272}) == 0, "renderer-backed display mode import");
@@ -1994,6 +1995,7 @@ void media_renderer_contracts(MediaFixture &fixture, gpu::VulkanRenderer &render
     expect(fixture.call("sceGe_user", "sceGeListSync", {id, 0}) == 0, "GE list sink completes actual GPU commands");
     expect(fixture.call("sceDisplay", "sceDisplaySetFrameBuf", {0x04000000, 512, 3, 1}) == 0,
         "GE framebuffer HLE flip succeeds");
+    expect(ge_replay_run_count() == 1, "rendered flip keeps its list for HUD and photo replay");
     expect(renderer.read_frame(pixels, width, height), "HLE GE framebuffer reads back");
     expect(pixels.size() == 480 * 272 * 4 && pixels[0] == 0x44 && pixels[1] == 0x55 && pixels[2] == 0x66,
         "HLE GE parsing and Vulkan submission retain vertex color");
@@ -9385,7 +9387,16 @@ int run_contracts(int scripts) {
     audio_device_contracts();
     combat_overlay_contracts(renderer, fixture.runtime);
     terminal_audio_menu_contracts(renderer);
+    constexpr std::uint32_t list = 0x08810000;
+    fixture.runtime.memory().store32(list, 0x0C000000u); // END
+    const auto enqueue = [&] { return fixture.call("sceGe_user", "sceGeListEnQueue", {list, 0, 0xffffffff, 0}); };
+    const auto held = ge_replay_run_count();
+    expect(enqueue() > 0 && ge_replay_run_count() == held + 1, "renderer adds a new list to the replay history");
     renderer.shutdown();
+    expect(enqueue() > 0 && ge_replay_run_count() == held + 1, "stopped renderer does not capture another list");
+    expect(
+        fixture.call("sceDisplay", "sceDisplaySetFrameBuf", {0x04000000, 512, 3, 1}) == 0 && ge_replay_run_count() == 0,
+        "headless flip discards both the interrupted recording and the previous frame");
     std::vector<std::uint8_t> stopped_pixels;
     std::uint32_t stopped_width = 0, stopped_height = 0;
     expect(!renderer.available() && !renderer.pump_events() && !renderer.present(0x04000000) &&

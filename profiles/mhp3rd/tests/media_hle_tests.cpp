@@ -5,6 +5,7 @@
 #include "audio/atrac_decoder.hpp"
 #include "movie/avc_decoder.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <array>
 #include <iostream>
@@ -168,6 +169,19 @@ void atrac_contracts(Fixture &f) {
     check(f.atrac("sceAtracSetDataAndGetID", {f.data, static_cast<std::uint32_t>(bytes.size())}) == 0x80630003u,
         "Exhausted ATRAC ID table rejected");
     for (unsigned slot = 0; slot < 6; ++slot) f.atrac("sceAtracReleaseAtracID", {slot});
+}
+void headless_ge_contracts(Fixture &f) {
+    f.runtime.memory().store32(f.data, 0x0C000000u); // END
+    std::size_t peak = 0;
+    for (unsigned frame = 0; frame < 128; ++frame) {
+        const auto id = f.call("sceGe_user", "sceGeListEnQueue", {f.data, 0, 0xFFFFFFFFu, 0});
+        check(id > 0 && f.call("sceGe_user", "sceGeListSync", {id, 0}) == 0, "Headless GE list must finish");
+        peak = std::max(peak, mhp3rd::ge_replay_run_count());
+        check(f.call("sceGe_user", "sceGeDrawSync", {0}) == 0, "Headless GE cleanup failed");
+        check(f.call("sceDisplay", "sceDisplaySetFrameBuf", {0x04000000, 512, 3, 1}) == 0, "Headless flip failed");
+    }
+    if (peak != 0) throw std::runtime_error("Headless GE replay retained " + std::to_string(peak) + " runs");
+    check(mhp3rd::ge_replay_run_count() == 0, "Headless flip retained a replay frame");
 }
 void audio_display_contracts(Fixture &f) {
     auto &memory = f.runtime.memory();
@@ -385,6 +399,7 @@ void mpeg_contracts(Fixture &f) {
 int main() {
     try {
         Fixture fixture;
+        headless_ge_contracts(fixture);
         audio_display_contracts(fixture);
         atrac_contracts(fixture);
         mpeg_contracts(fixture);

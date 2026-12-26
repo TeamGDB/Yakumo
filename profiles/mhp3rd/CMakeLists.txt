@@ -1241,7 +1241,8 @@ target_link_libraries(mhp3rd_media_hle_tests PRIVATE mhp3rd_test_host)
 set_target_properties(mhp3rd_media_hle_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(PSPRECOMP_BUILD_TESTS)
     add_test(NAME mhp3rd_media_hle_tests COMMAND mhp3rd_media_hle_tests)
-    set_tests_properties(mhp3rd_media_hle_tests PROPERTIES TIMEOUT 60 ENVIRONMENT "MHP3RD_NO_RENDER=1;MHP3RD_NO_AUDIO=1")
+    set_tests_properties(mhp3rd_media_hle_tests PROPERTIES TIMEOUT 60 ENVIRONMENT
+        "MHP3RD_NO_RENDER=1;MHP3RD_NO_AUDIO=1;MHP3RD_HUD_LAYOUT=1")
 endif()
 
 # Real public-buffer renderer/UI contracts are opt-in: use software Vulkan and
