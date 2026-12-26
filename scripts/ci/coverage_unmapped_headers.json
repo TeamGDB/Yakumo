@@ -4,8 +4,8 @@
     "reason": "AudioSink method declarations have no standalone LLVM line map. Their out-of-line implementations and actual SDL output-gain behavior are covered by renderer/audio regression tests and remain subject to the normal diff gate."
   },
   "profiles/mhp3rd/host/settings/settings.hpp": {
-    "sha256": "68874e6469b524af258e3d1907247840b988dd6fce2ce2086f37fe669d79781b",
-    "reason": "Settings declarations, enums and aggregate defaults only. Settings and menu tests cover defaults, round trips, bounds and reset behavior for shadows, filtering, color correction and combat overlays."
+    "sha256": "e3b6c6678cda35b04a3d8fe59726ed29312d3801abe5df03f8dc01c6c330973f",
+    "reason": "The damage number scale and monster HP opacity changes are aggregate defaults only. Settings and UI tests cover defaults, bounds, round trips, rendering and independence from the HP panel scale."
   },
   "profiles/mhp3rd/host/perf/perf_overlay.hpp": {
     "sha256": "48d8fd2b2912a0231e0d8293bf0f9027a091235c0bae95d68845a6d4a058bc79",
