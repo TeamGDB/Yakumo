@@ -330,7 +330,7 @@ While Yakumo waits for the input, a box over the menu says what is being bound a
 
 **△ + ○ (together)** is a control of its own: one key or button that presses △ and ○ in the same frame, for the combined attacks that two fingers do not always manage together. Default leaves it unbound.
 
-The keyboard binding editor also accepts **Mouse Wheel Up** and **Mouse Wheel Down**, alone or with keyboard modifiers. Each wheel step becomes a short button press with a release between steps; opening the menu or releasing mouse capture clears pending steps. Free camera keeps its wheel speed control.
+The keyboard binding editor also accepts **Mouse Wheel Up** and **Mouse Wheel Down**, alone or with keyboard modifiers. Each wheel step becomes a short button press. For **Item left** and **Item right**, rapid steps wait in order while L opens the bar. The game reads a release of □ or ○ between steps, even when you reverse direction. Opening the menu, releasing mouse capture or entering free camera cancels pending steps. Free camera keeps its wheel speed control.
 
 #### Item left and right
 

@@ -90,7 +90,9 @@ inline constexpr Binding kWheelDown = 0x211u;
 class WheelInput {
 public:
     void push(float delta);
-    void update(std::uint64_t now_ms);
+    // A previous step can still be playing through the game's L lead-in.
+    void update(std::uint64_t now_ms, bool ready = true);
+    [[nodiscard]] bool queued() const { return !pending_.empty(); }
     [[nodiscard]] bool held(Binding binding) const;
     void reset();
 

@@ -8,6 +8,10 @@ namespace {
 // What a chord the port reads by itself does: nothing the game sees.
 constexpr std::uint64_t kReservedEffect = 1ull << 63;
 
+bool uses_wheel(const Chord &chord) {
+    return chord.contains(kWheelUp) || chord.contains(kWheelDown);
+}
+
 // One chord and everything bound to it.
 struct Entry {
     Chord chord;
@@ -40,6 +44,11 @@ std::vector<Entry> entries_of(const Table &table, std::span<const Chord> reserve
 
 void Resolver::reset() {
     *this = Resolver{};
+}
+
+void Resolver::cancel_wheel() {
+    std::erase_if(waiting_, uses_wheel);
+    std::erase_if(taps_, [](const Tap &tap) { return uses_wheel(tap.chord); });
 }
 
 PadState Resolver::update(const Table &table, const std::function<bool(Binding)> &held, std::uint64_t now_ms,
@@ -195,10 +204,14 @@ PadState Resolver::update(const Table &table, const std::function<bool(Binding)>
     std::erase_if(taps_, [&](const Tap &t) { return t.until <= now_ms; });
 
     targets_.clear();
+    lead_request_ = wheel_request_ = 0u;
     const auto press = [&](const Chord &c) {
-        if (const Entry *e = entry_of(c))
+        if (const Entry *e = entry_of(c)) {
+            auto &request = uses_wheel(c) ? wheel_request_ : lead_request_;
+            request |= lead_requested(table, e->targets);
             for (const std::size_t t : e->targets)
                 if (std::find(targets_.begin(), targets_.end(), t) == targets_.end()) targets_.push_back(t);
+        }
     };
     for (const Active &a : active_) press(a.chord);
     for (const Tap &t : taps_) press(t.chord);
@@ -216,27 +229,33 @@ std::uint32_t lead_requested(const Table &table, std::span<const std::size_t> ta
     return buttons;
 }
 
-std::uint32_t LeadIn::apply(std::uint32_t buttons, std::uint32_t requested, bool advance) {
-    const std::uint32_t others = requested & ~kLeadButton;
-    // A new request starts the sequence; one playing keeps its buttons.
-    if (others != 0u && pending_ == 0u) shown_reads_ = 0u;
-    pending_ |= others;
+bool LeadIn::Pending::finish_read(std::uint32_t requested) {
+    if (!buttons || ++shown_reads < kMinReads || (requested & buttons)) return false;
+    *this = {};
+    return true;
+}
+
+std::uint32_t LeadIn::apply(
+    std::uint32_t buttons, std::uint32_t requested, bool advance, std::uint32_t wheel_request, bool wheel_queued) {
+    pending_.buttons |= requested & ~kLeadButton;
+    wheel_.buttons |= wheel_request & ~kLeadButton;
+    const auto others = pending_.buttons | wheel_.buttons;
     std::uint32_t out = buttons;
-    if (pending_ != 0u) {
+    // Keep L across queued detents, but give the game a read with the face buttons up.
+    if (others || (wheel_gap_ && wheel_queued)) {
         out |= kLeadButton;
         if (held_reads_ < kLeadReads)
-            out &= ~pending_;
+            out &= ~others;
         else
-            out |= pending_;
+            out |= others;
     }
     if (advance) {
-        held_reads_ = (out & kLeadButton) != 0u ? held_reads_ + 1u : 0u;
-        if (pending_ != 0u && (out & pending_) == pending_) ++shown_reads_;
-        // Done once shown long enough and no longer asked for.
-        if (pending_ != 0u && shown_reads_ >= kMinReads && (requested & pending_) == 0u) {
-            pending_ = 0u;
-            shown_reads_ = 0u;
+        wheel_gap_ = false;
+        if (held_reads_ >= kLeadReads) {
+            pending_.finish_read(requested);
+            wheel_gap_ = wheel_.finish_read(wheel_request);
         }
+        held_reads_ = (out & kLeadButton) != 0u ? held_reads_ + 1u : 0u;
     }
     return out;
 }

@@ -36,6 +36,11 @@ public:
         unsigned window_ms, std::span<const Chord> reserved = {});
     // Forgets everything held, for when the device goes away.
     void reset();
+    // Losing capture cancels wheel taps, including those still in the chord window.
+    void cancel_wheel();
+    // Keep the source chord until we know which L combinations came from a wheel step.
+    [[nodiscard]] std::uint32_t lead_request() const { return lead_request_; }
+    [[nodiscard]] std::uint32_t wheel_request() const { return wheel_request_; }
 
     // What an update decided, for MHP3RD_TRACE_PAD.
     struct Event {
@@ -69,6 +74,8 @@ private:
     std::vector<Tap> taps_;
     std::vector<Event> events_;
     std::vector<std::size_t> targets_;
+    std::uint32_t lead_request_{};
+    std::uint32_t wheel_request_{};
 };
 
 // L before the rest (#198). Traced in a quest: the game scrolls the item
@@ -84,15 +91,28 @@ inline constexpr std::uint32_t kLeadButton = 0x0100u; // L
 class LeadIn {
 public:
     // `buttons`: what the bindings and everything else press now.
-    // `requested`: of those, the buttons of actions that press L with
-    // others. `advance`: this is a read the game sees, which counts.
-    std::uint32_t apply(std::uint32_t buttons, std::uint32_t requested, bool advance);
+    // L combinations from wheel chords are tracked separately so they can
+    // be cancelled and released independently of held keys and gamepads.
+    // `advance`: this is a read the game sees, which counts.
+    std::uint32_t apply(std::uint32_t buttons, std::uint32_t requested, bool advance, std::uint32_t wheel_request = 0,
+        bool wheel_queued = false);
+    [[nodiscard]] bool wheel_ready() const { return !wheel_.buttons && !wheel_gap_; }
+    void cancel_wheel() {
+        wheel_ = {};
+        wheel_gap_ = false;
+    }
     void reset() { *this = LeadIn{}; }
 
 private:
-    unsigned held_reads_{};   // reads in a row the game has seen L
-    std::uint32_t pending_{}; // the others, waiting for L or being shown
-    unsigned shown_reads_{};  // reads the others have been shown
+    struct Pending {
+        std::uint32_t buttons{};
+        unsigned shown_reads{};
+        bool finish_read(std::uint32_t requested);
+    };
+    unsigned held_reads_{}; // reads in a row the game has seen L
+    Pending pending_;
+    Pending wheel_;
+    bool wheel_gap_{};
 };
 // Of the targets pressing, the buttons of those that press L with others.
 [[nodiscard]] std::uint32_t lead_requested(const Table &table, std::span<const std::size_t> targets);
