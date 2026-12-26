@@ -4316,6 +4316,13 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
         expect(SDL_PushEvent(&event), "synthetic normalized SDL finger event queues");
         if (pump) renderer.pump_events();
     };
+    auto lifecycle = [&](SDL_EventType type, bool foreign = false) {
+        SDL_Event event{};
+        event.type = type;
+        if (type == SDL_EVENT_WINDOW_FOCUS_LOST || type == SDL_EVENT_WINDOW_FOCUS_GAINED)
+            event.window.windowID = SDL_GetWindowID(renderer.window()) + (foreign ? 1 : 0);
+        expect(SDL_PushEvent(&event), "SDL touch lifecycle event queues");
+    };
     auto draw_overlay = [&] {
         auto &layer = ui::Layer::get();
         layer.begin_frame();
@@ -4332,6 +4339,13 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
     };
     const auto psp = renderer.touch_controls().layout();
     const auto cross = psp.controls[static_cast<std::size_t>(input::touch::Control::Cross)].centre;
+    // On Xvfb, hiding the opacity reference window leaves the main window without focus.
+    // Drive both sides of the transition through SDL without raising the desktop window.
+    lifecycle(SDL_EVENT_WINDOW_FOCUS_LOST);
+    finger(SDL_EVENT_FINGER_DOWN, 1, cross);
+    expect(!renderer.touch_controls().held(input::touch::Control::Cross), "unfocused SDL touch cannot press PSP Cross");
+    finger(SDL_EVENT_FINGER_UP, 1, cross);
+    lifecycle(SDL_EVENT_WINDOW_FOCUS_GAINED);
     finger(SDL_EVENT_FINGER_DOWN, 1, cross);
     expect(renderer.touch_controls_visible() && renderer.touch_controls().held(input::touch::Control::Cross),
         "SDL touch-down shows overlay and holds actual PSP cross control");
@@ -4826,6 +4840,24 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
             expect(renderer.pad().buttons == 0 && !renderer.adaptive_touch_controls().bow_aiming(),
                 "menu recovery cannot leave charge or aim held");
             finger(SDL_EVENT_FINGER_UP, 191, left);
+            for (bool sampled : {false, true}) {
+                finger(SDL_EVENT_FINGER_DOWN, 190, aim);
+                finger(SDL_EVENT_FINGER_UP, 190, aim);
+                finger(SDL_EVENT_FINGER_DOWN, 191, left);
+                finger(SDL_EVENT_FINGER_MOTION, 191, {left.x, left.y - 80});
+                if (sampled) renderer.sample_pad();
+                expect(renderer.pad().buttons == 0x3200, "aimed Arc Shot is held before focus loss");
+                lifecycle(SDL_EVENT_WINDOW_FOCUS_LOST);
+                renderer.pump_events();
+                lifecycle(SDL_EVENT_WINDOW_FOCUS_GAINED);
+                finger(SDL_EVENT_FINGER_UP, 191, left);
+                expect(!renderer.adaptive_touch_controls().bow_aiming(), "focus loss clears the Bow aim toggle");
+                for (unsigned read = 0; read < 4; ++read) {
+                    renderer.sample_pad();
+                    expect(renderer.pad().buttons == (sampled && read < 3 ? 0x5200u : 0u),
+                        "focus loss cancels only observed Bow charges for three reads without Arc Shot");
+                }
+            }
             finger(SDL_EVENT_FINGER_DOWN, 193, adaptive_at);
             finger(SDL_EVENT_FINGER_MOTION, 193, {adaptive_at.x, adaptive_at.y - 80});
             expect(renderer.pad().buttons == 0x2000, "upward Bow melee is still reachable after exiting aim");
@@ -4923,6 +4955,20 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
             finger(SDL_EVENT_FINGER_DOWN, 190, aim);
             finger(SDL_EVENT_FINGER_UP, 190, aim);
             expect(renderer.pad().buttons == 0, "leaving aim clears the trigger and R");
+            finger(SDL_EVENT_FINGER_DOWN, 190, aim);
+            finger(SDL_EVENT_FINGER_UP, 190, aim);
+            expect(controls.bowgun_aiming() && renderer.pad().buttons == 0x200, "Quick Aim is active before pause");
+            // A guest read can precede the next event loop, even if the app has already resumed.
+            std::thread([&] {
+                lifecycle(kind == 11 ? SDL_EVENT_WILL_ENTER_BACKGROUND : SDL_EVENT_DID_ENTER_BACKGROUND);
+                lifecycle(SDL_EVENT_DID_ENTER_FOREGROUND);
+            }).join();
+            expect(controls.bowgun_aiming(), "the SDL watch leaves touch state to the renderer thread");
+            renderer.sample_pad();
+            expect(!controls.bowgun_aiming() && renderer.pad().buttons == 0,
+                "a background transition cancels Quick Aim before the next guest read");
+            renderer.pump_events();
+            expect(renderer.pad().buttons == 0, "foreground does not restore Quick Aim");
             equipment.store8(0x09100062u, previous_type);
             game::weapon::refresh(equipment);
         }
@@ -5024,6 +5070,28 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
     using E = input::touch::AdaptiveElement;
     const auto item_at = renderer.adaptive_touch_controls().placed(E::ItemBar).centre;
     const auto step = renderer.adaptive_touch_controls().area().height * .07f;
+    finger(SDL_EVENT_FINGER_DOWN, 83, item_at);
+    finger(SDL_EVENT_FINGER_MOTION, 83, {item_at.x + step, item_at.y});
+    finger(SDL_EVENT_FINGER_UP, 83, {item_at.x + step, item_at.y});
+    lifecycle(SDL_EVENT_WINDOW_FOCUS_LOST, true);
+    renderer.pump_events();
+    expect(renderer.pad().buttons == 0x100, "another window losing focus leaves the completed swipe queued");
+    lifecycle(SDL_EVENT_WINDOW_FOCUS_LOST);
+    renderer.pump_events();
+    expect(renderer.pad().buttons == 0, "focus loss immediately clears the queued L lead-in");
+    for (unsigned read = 0; read < 15; ++read) {
+        renderer.sample_pad();
+        expect(renderer.pad().buttons == 0, "no queued Items selection reaches guest reads after focus loss");
+    }
+    lifecycle(SDL_EVENT_WINDOW_FOCUS_GAINED, true);
+    finger(SDL_EVENT_FINGER_DOWN, 84, item_at);
+    finger(SDL_EVENT_FINGER_MOTION, 84, {item_at.x + step, item_at.y});
+    lifecycle(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    finger(SDL_EVENT_FINGER_UP, 84, item_at);
+    expect(renderer.pad().buttons == 0, "a swipe begun without focus cannot leak into the focused window");
+    // Fresh swipes after regain must still reach the game in order.
+    lifecycle(SDL_EVENT_WINDOW_FOCUS_LOST);
+    lifecycle(SDL_EVENT_WINDOW_FOCUS_GAINED);
     for (int side : {-1, 1}) {
         finger(SDL_EVENT_FINGER_DOWN, 83, item_at);
         finger(SDL_EVENT_FINGER_MOTION, 83, {item_at.x + side * step, item_at.y});

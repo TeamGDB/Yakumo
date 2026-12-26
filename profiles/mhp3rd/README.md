@@ -464,8 +464,9 @@ button release between steps; they are not lost when the finger lifts or the
 render frame is late. Each contact selects at most one item, even if it moves farther or reverses.
 Lift and touch again for another selection. Keeping a recognized swipe held
 keeps the bar open. Taps use the item only after L
-has been released. Opening the menu or switching input/layout cancels pending
-gestures. This uses normal PSP input, not a direct item-selection hook.
+has been released. Opening the menu, switching input or layout, losing window
+focus or going into the background cancels pending gestures. Touch again after
+returning. Item selection uses normal PSP input.
 
 Adaptive supports [all twelve weapons](#adaptive-weapon-gestures). Changing
 equipment keeps touch controls available without a warning. Yakumo checks the

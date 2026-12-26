@@ -1116,6 +1116,17 @@ struct VulkanRenderer::Impl {
     input::touch::Insets touch_insets{};
     settings::TouchLayout touch_mode{settings::TouchLayout::Psp};
     bool touch_visible{};
+    struct TouchLifecycle {
+        SDL_WindowID window{};
+        std::atomic<bool> cancel_pending{};
+        bool unfocused{};
+        bool background{};
+        bool loses_input(const SDL_Event &event) const {
+            return event.type == SDL_EVENT_WILL_ENTER_BACKGROUND || event.type == SDL_EVENT_DID_ENTER_BACKGROUND ||
+                (event.type == SDL_EVENT_WINDOW_FOCUS_LOST && event.window.windowID == window);
+        }
+    };
+    std::unique_ptr<TouchLifecycle> touch_lifecycle = std::make_unique<TouchLifecycle>();
     bool real_mouse_seen{};
     MouseMotion touch_motion{};
     struct TouchLayoutKey {
@@ -1321,7 +1332,33 @@ struct VulkanRenderer::Impl {
         if (adaptive_layout()) return adaptive_touch.held(input::touch::AdaptiveElement::R3);
         return action_layout() ? action_touch.held(input::touch::Element::R3) : touch.held(input::touch::Control::R3);
     }
+    void release_touch() {
+        touch.release_all();
+        action_touch.release_all();
+        adaptive_touch.release_all();
+        lock_on_touch_tap = {};
+        touch_resolver.reset();
+        touch_mapped = {};
+    }
+    void cancel_touch() {
+        release_touch();
+        touch_motion = {};
+    }
     void handle_touch(const SDL_Event &event) {
+        auto &state = *touch_lifecycle;
+        if (state.loses_input(event)) {
+            // Cancel in queue order so a fresh down after regain survives the same pump.
+            if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+                state.unfocused = true;
+            else
+                state.background = true;
+            state.cancel_pending = false;
+            cancel_touch();
+            return;
+        }
+        if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED && event.window.windowID == state.window)
+            state.unfocused = false;
+        if (event.type == SDL_EVENT_DID_ENTER_FOREGROUND) state.background = false;
         const bool finger = event.type == SDL_EVENT_FINGER_DOWN || event.type == SDL_EVENT_FINGER_MOTION ||
             event.type == SDL_EVENT_FINGER_UP || event.type == SDL_EVENT_FINGER_CANCELED;
         if (!finger) {
@@ -1338,6 +1375,7 @@ struct VulkanRenderer::Impl {
             }
             return;
         }
+        if (state.unfocused || state.background) return;
         if (!settings::current().touch_controls || !game_input) {
             touch.release_all();
             action_touch.release_all();
@@ -2545,14 +2583,17 @@ struct VulkanRenderer::Impl {
         swapchain_dirty = true;
 #endif
     }
+    static bool SDLCALL watch_lifecycle(void *data, SDL_Event *event) {
+        // SDL can call this on Android's lifecycle thread. Only signal the renderer here.
+        auto &state = *static_cast<TouchLifecycle *>(data);
+        if (state.loses_input(*event)) state.cancel_pending = true;
 #if defined(__ANDROID__)
-    static bool SDLCALL watch_lifecycle(void *, SDL_Event *event) {
         if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND || event->type == SDL_EVENT_DID_ENTER_BACKGROUND)
             surface_lost = true;
         if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND && surface_lost) surface_returned = true;
+#endif
         return true;
     }
-#endif
     bool create_ui_framebuffers(std::string &error);
     void record_game_blit(VkCommandBuffer commands, VkImage source, VkImage destination);
     // Where record_game_blit puts the game's picture in the swapchain image.
@@ -2843,8 +2884,9 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     if (portability_enumeration) instance_info.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     if (!check(vkCreateInstance(&instance_info, nullptr, &impl.instance), "vkCreateInstance", error)) return false;
 
+    impl.touch_lifecycle->window = SDL_GetWindowID(impl.window);
+    SDL_AddEventWatch(&Impl::watch_lifecycle, impl.touch_lifecycle.get());
 #if defined(__ANDROID__)
-    SDL_AddEventWatch(&Impl::watch_lifecycle, &impl);
     impl.native_window = impl.current_native_window();
 #endif
     if (!SDL_Vulkan_CreateSurface(impl.window, impl.instance, nullptr, &impl.surface)) {
@@ -6656,6 +6698,8 @@ void VulkanRenderer::sample_pad() {
 
 void VulkanRenderer::Impl::sample_pad(bool focused) {
     Impl *const impl_ = this;
+    // Guest reads pump SDL without polling the event queue.
+    if (touch_lifecycle->cancel_pending.exchange(false)) cancel_touch();
     if (touch_visible) update_touch_layout();
     // The bindings are matched on every sample, the menu's time included,
     // so a chord's timing is its own and the port's binds work anywhere.
@@ -6829,12 +6873,7 @@ void VulkanRenderer::set_game_input(bool enabled) {
     if (enabled && !impl_->game_input) impl_->suppress_held = true;
     if (!enabled) {
         impl_->cancel_wheel();
-        impl_->touch.release_all();
-        impl_->action_touch.release_all();
-        impl_->adaptive_touch.release_all();
-        impl_->lock_on_touch_tap = {};
-        impl_->touch_resolver.reset();
-        impl_->touch_mapped = {};
+        impl_->release_touch();
     }
     impl_->game_input = enabled;
 }
@@ -10011,6 +10050,7 @@ bool VulkanRenderer::read_frame(std::vector<std::uint8_t> &pixels, std::uint32_t
 
 void VulkanRenderer::shutdown() {
     if (impl_) {
+        if (impl_->window) SDL_RemoveEventWatch(&Impl::watch_lifecycle, impl_->touch_lifecycle.get());
         for (const auto &[id, device] : impl_->pads) SDL_CloseGamepad(device);
         impl_->pads.clear();
         impl_->gamepad = nullptr;
@@ -10119,9 +10159,6 @@ void VulkanRenderer::shutdown() {
     vkDestroyCommandPool(impl.device, impl.command_pool, nullptr);
     vkDestroySwapchainKHR(impl.device, impl.swapchain, nullptr);
     vkDestroyDevice(impl.device, nullptr);
-#if defined(__ANDROID__)
-    SDL_RemoveEventWatch(&Impl::watch_lifecycle, &impl);
-#endif
     if (impl.surface != VK_NULL_HANDLE) vkDestroySurfaceKHR(impl.instance, impl.surface, nullptr);
     vkDestroyInstance(impl.instance, nullptr);
     if (impl.window != nullptr) SDL_DestroyWindow(impl.window);
