@@ -345,12 +345,12 @@ void WheelInput::push(float delta) {
     }
 }
 
-void WheelInput::update(std::uint64_t now_ms) {
+void WheelInput::update(std::uint64_t now_ms, bool ready) {
     if (now_ms < until_) return;
     if (direction_ != 0) {
         direction_ = 0;
         until_ = now_ms + 34u;
-    } else if (!pending_.empty()) {
+    } else if (ready && !pending_.empty()) {
         direction_ = pending_.front();
         pending_.pop_front();
         until_ = now_ms + 50u;

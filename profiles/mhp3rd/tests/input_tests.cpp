@@ -586,20 +586,26 @@ void test_wheel_items() {
         for (const float delta : steps) wheel.push(delta);
         std::vector<std::uint32_t> edges;
         std::uint32_t previous = 0;
-        // Pump twice per 30 Hz pad read. Only the reads count toward L and the release.
+        unsigned lead_reads = 0, shown_reads = 0;
+        // Alternate event pumps and 30 Hz pad reads. Only reads count toward L and the release.
         for (unsigned tick = 0; tick < 180; ++tick) {
             const auto now = tick * 1000u / 60u;
             const bool advance = tick % 2 == 0;
-            wheel.update(now);
+            wheel.update(now, lead.wheel_ready());
             const auto state =
                 resolver.update(table, [&](Binding b) { return wheel.held(b); }, now, kDefaultChordWindowMs);
-            const auto buttons = lead.apply(state.buttons, lead_requested(table, resolver.targets()), advance);
+            const auto buttons =
+                lead.apply(state.buttons, resolver.lead_request(), advance, resolver.wheel_request(), wheel.queued());
             if (!advance) continue;
-            if (tick / 2 < kLeadReads) check(buttons == kLeadButton, "wheel items prepare L on game reads");
             if ((buttons & 0xA000u) && buttons != previous) {
+                check(lead_reads >= kLeadReads, "wheel items prepare L on game reads");
                 check((previous & 0xA000u) == 0, "a game read releases both faces between wheel steps");
                 edges.push_back(buttons);
             }
+            if (shown_reads && !(buttons & 0xA000u))
+                check(shown_reads >= kMinReads, "each step lasts at least kMinReads");
+            lead_reads = (buttons & kLeadButton) ? lead_reads + 1 : 0;
+            shown_reads = (buttons & 0xA000u) ? shown_reads + 1 : 0;
             previous = buttons;
         }
         check(previous == 0, "wheel items release after the last step");
@@ -610,6 +616,45 @@ void test_wheel_items() {
     check(scroll({-1, 1}) == Edges{0x2100, 0x8100}, "opposite detents press Right then Left separately");
     check(scroll({2, -2, 1}) == Edges{0x8100, 0x8100, 0x2100, 0x2100, 0x8100},
         "mixed bursts retain every detent in order");
+    keys[static_cast<std::size_t>(Action::Triangle)][0] = chord(key(225), kWheelDown);
+    check(scroll({-2}) == Edges{0x2100, 0x2100}, "wheel taps resolved on chord-window expiry stay separate");
+
+    Timeline input;
+    input.held = {kWheelDown};
+    check(input.at(table, 0).buttons == 0, "a wheel chord with an optional modifier waits");
+    input.resolver.cancel_wheel();
+    input.held.clear();
+    check(input.at(table, 10).buttons == 0, "capture loss does not turn a waiting wheel into a tap");
+    input.held = {kWheelDown};
+    input.at(table, 20);
+    input.held.clear();
+    check(input.at(table, 30).buttons == 0x2100, "ordinary release starts a wheel tap");
+    input.resolver.cancel_wheel();
+    check(input.at(table, 31).buttons == 0, "capture loss cancels a tap still in the resolver");
+
+    // The same target can be bound to several sources. Cancel only the wheel's contribution.
+    for (const auto binding : {key(9), pad(PadInput::West)}) {
+        Bindings bindings{};
+        bindings[static_cast<std::size_t>(Action::ItemLeft)][0] = single(binding);
+        if (!is_pad(binding)) bindings[static_cast<std::size_t>(Action::ItemLeft)][1] = single(kWheelUp);
+        const Table device{bindings, {}, is_pad(binding)};
+        Timeline held;
+        held.held = {binding};
+        if (!device.pad) held.held.insert(kWheelUp);
+        LeadIn lead;
+        const auto sample = [&](unsigned i) {
+            const auto state = held.at(device, i * 33u);
+            return lead.apply(state.buttons, held.resolver.lead_request(), true, held.resolver.wheel_request());
+        };
+        check(sample(0) == kLeadButton, "a held item starts with L");
+        held.held.erase(kWheelUp);
+        held.resolver.cancel_wheel();
+        lead.cancel_wheel();
+        for (unsigned i = 1; i < kLeadReads + kMinReads + 2; ++i)
+            check(sample(i) == (i < kLeadReads ? kLeadButton : 0x8100u), "held keyboard and gamepad items stay held");
+        held.held.clear();
+        check(sample(20) == 0x8100 && sample(21) == 0, "a held item releases normally");
+    }
 }
 
 void test_mouse_turn() {

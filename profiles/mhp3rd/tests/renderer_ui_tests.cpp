@@ -32,6 +32,7 @@
 #include "text/translation.hpp"
 #include "save_data/savedata_store.hpp"
 #include "save_data/save_transfer.hpp"
+#include "input/chords.hpp"
 #include "input/gamepad_devices.hpp"
 #include "input/touch_controls.hpp"
 #include "input/touch_action.hpp"
@@ -4991,6 +4992,44 @@ void scripted_mouse_contracts(gpu::VulkanRenderer &renderer) {
     renderer.pump_events();
     renderer.sample_pad();
     expect((renderer.pad().buttons & 0x6000) == 0, "releasing pointer clears wheel bindings");
+    player.controls.keys = {};
+    player.controls.keys[static_cast<int>(input::Action::ItemLeft)][0] = input::single(input::kWheelUp);
+    player.controls.keys[static_cast<int>(input::Action::ItemRight)][0] = input::single(input::kWheelDown);
+    renderer.set_pointer_free(false);
+    renderer.pump_events();
+    const auto read_items = [&] {
+        renderer.sample_pad();
+        return renderer.pad().buttons & 0xA100u;
+    };
+    wheel(gpu::kScriptedMouse, -2);
+    wheel(gpu::kScriptedMouse, 1);
+    // Let both wheel timers elapse between game reads. Pumps cannot finish the lead or release.
+    const auto expire_pulse = [&] {
+        SDL_Delay(60);
+        renderer.pump_events();
+        SDL_Delay(40);
+        renderer.pump_events();
+    };
+    expire_pulse();
+    for (unsigned i = 2; i < input::kLeadReads; ++i)
+        expect(read_items() == input::kLeadButton, "wheel item lead counts pad reads only");
+    for (const auto press : {0x2100u, 0x2100u, 0x8100u}) {
+        expect(read_items() == press, "wheel item steps arrive separately and in order");
+        expire_pulse();
+        for (unsigned i = 1; i < input::kMinReads; ++i)
+            expect(read_items() == press, "each wheel selection lasts the minimum pad reads");
+        renderer.pump_events();
+        expect(read_items() == (press == 0x8100u ? 0u : input::kLeadButton),
+            "a pad read releases the face button and keeps L only between steps");
+    }
+    wheel(gpu::kScriptedMouse, 2);
+    expect(renderer.pad().buttons & input::kLeadButton, "a fresh wheel step starts preparing L");
+    renderer.set_pointer_free(true);
+    renderer.pump_events();
+    renderer.set_pointer_free(false);
+    renderer.pump_events();
+    for (unsigned i = 0; i < input::kLeadReads + input::kMinReads; ++i)
+        expect(read_items() == 0, "capture loss cancels the pending item and queued wheel steps");
     renderer.set_game_input(false);
     renderer.set_scripted_input(false);
     renderer.set_pointer_free(false);

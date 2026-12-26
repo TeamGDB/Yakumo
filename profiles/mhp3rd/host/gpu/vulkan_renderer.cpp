@@ -1430,6 +1430,11 @@ struct VulkanRenderer::Impl {
     // they are now.
     bool background_gamepad_events{};
     void sample_pad(bool focused);
+    void cancel_wheel() {
+        wheel_input.reset();
+        keys_resolver.cancel_wheel();
+        lead_in.cancel_wheel();
+    }
     void update_pointer(bool focused) {
         const bool minimized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) != 0u;
         bool wanted =
@@ -1444,7 +1449,7 @@ struct VulkanRenderer::Impl {
         if (!scripted_input) SDL_SetWindowRelativeMouseMode(window, wanted);
         if (pad_tuning().trace) std::cout << "[pad] pointer " << (wanted ? "captured" : "free") << std::endl;
         mouse_buttons = 0u;
-        wheel_input.reset();
+        cancel_wheel();
         mouse_motion = {};
         if (wanted) suppress_held = true;
     }
@@ -6363,7 +6368,7 @@ bool VulkanRenderer::pump_events() {
 void VulkanRenderer::Impl::resolve_bindings(bool focused) {
     const settings::Settings &player = settings::current();
     const std::uint64_t now = SDL_GetTicks();
-    wheel_input.update(now);
+    wheel_input.update(now, lead_in.wheel_ready());
     const unsigned window = player.chord_window;
     static const bool trace = std::getenv("MHP3RD_TRACE_PAD") != nullptr;
     const auto log = [&](const char *device, const input::Resolver &resolver) {
@@ -6391,7 +6396,7 @@ void VulkanRenderer::Impl::resolve_bindings(bool focused) {
         },
         now, window);
     log("keys", keys_resolver);
-    lead_request = input::lead_requested(input::table(player.controls, false), keys_resolver.targets());
+    lead_request = keys_resolver.lead_request();
     if (touch_visible && game_input && player.touch_controls) {
         touch_mapped = touch_resolver.update(
             input::table(player.controls, true),
@@ -6399,7 +6404,7 @@ void VulkanRenderer::Impl::resolve_bindings(bool focused) {
                 return binding == input::pad(input::PadInput::RightStick) && touch_r3_held();
             },
             now, 0u); // R3 is the only virtual gamepad input; no longer virtual chord can follow it.
-        lead_request |= input::lead_requested(input::table(player.controls, true), touch_resolver.targets());
+        lead_request |= touch_resolver.lead_request();
     } else {
         touch_resolver.reset();
         touch_mapped = {};
@@ -6422,7 +6427,7 @@ void VulkanRenderer::Impl::resolve_bindings(bool focused) {
         [&](input::Binding binding) { return pad_input_held(gamepad, binding, tuning); }, now, window,
         std::span<const input::Chord>(reserved, player.free_camera ? 2u : 1u));
     log("pad", pad_resolver);
-    lead_request |= input::lead_requested(input::table(player.controls, true), pad_resolver.targets());
+    lead_request |= pad_resolver.lead_request();
 }
 
 void VulkanRenderer::Impl::sample_host_binds(bool focused) {
@@ -6682,7 +6687,8 @@ void VulkanRenderer::Impl::sample_pad(bool focused) {
     // With MHP3RD_PAD_AT_FLIP the game reads what the last pump sampled.
     static const bool at_flip = std::getenv("MHP3RD_PAD_AT_FLIP") != nullptr;
     const bool advance = impl_->game_read || at_flip;
-    pad.buttons = impl_->lead_in.apply(pad.buttons, impl_->lead_request, advance);
+    pad.buttons = impl_->lead_in.apply(
+        pad.buttons, impl_->lead_request, advance, impl_->keys_resolver.wheel_request(), impl_->wheel_input.queued());
     if (impl_->touch_visible && Impl::adaptive_layout())
         pad.buttons |= impl_->adaptive_touch.sample_item_buttons(advance);
 
@@ -6790,6 +6796,7 @@ void VulkanRenderer::set_game_input(bool enabled) {
     if (!impl_) return;
     if (enabled && !impl_->game_input) impl_->suppress_held = true;
     if (!enabled) {
+        impl_->cancel_wheel();
         impl_->touch.release_all();
         impl_->action_touch.release_all();
         impl_->adaptive_touch.release_all();
@@ -6803,7 +6810,7 @@ void VulkanRenderer::set_game_input(bool enabled) {
 void VulkanRenderer::set_free_camera(bool flying) {
     if (!impl_ || impl_->free_camera == flying) return;
     if (!flying) impl_->suppress_held = true;
-    impl_->wheel_input.reset();
+    impl_->cancel_wheel();
     impl_->free_camera = flying;
 }
 
