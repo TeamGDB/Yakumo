@@ -963,7 +963,70 @@ void opaque_alpha_contracts(gpu::VulkanRenderer &renderer) {
     }
 }
 
-void primitive_contracts(gpu::VulkanRenderer &renderer) {
+void hud_preview_contracts(gpu::VulkanRenderer &renderer, const psprecomp::GuestMemory &memory,
+    const gpu::DrawCall &clear, const gpu::DrawCall &draw, const auto &pixel) {
+    using Rate = settings::FrameRate;
+    auto preview = draw;
+    for (auto &v : preview.vertices) v.color = 0xff00ff00;
+    const auto game_flip = [&] {
+        renderer.begin_frame();
+        renderer.submit(clear, memory);
+        renderer.submit(draw, memory);
+        return renderer.present(clear.target.color_address);
+    };
+    const auto edit = [&](int index) {
+        preview.world[12] = static_cast<float>(index) * 0.001f;
+        renderer.begin_frame(gpu::VulkanRenderer::FrameKind::Ui);
+        renderer.begin_display_list();
+        renderer.submit(clear, memory);
+        renderer.submit(preview, memory);
+        const bool recording = renderer.skinning_replay();
+        renderer.present_ui(true);
+        return recording;
+    };
+    for (const auto rate : {Rate::Fps30, Rate::Fps60, Rate::Fps120}) {
+        renderer.set_frame_rate(rate);
+        const bool direct = rate == Rate::Fps30;
+        const std::size_t draws = direct ? 0u : 2u;
+        game_flip();
+        game_flip();
+        renderer.pause_interpolation();
+        renderer.set_game_input(false);
+        const auto before = renderer.frames_presented();
+        renderer.present_ui(true);
+        bool recorded = false;
+        std::size_t max_draws{}, max_groups{};
+        for (int i = 0; i < 100; ++i) {
+            recorded |= edit(i);
+            const auto counts = renderer.replay_counts();
+            max_draws = std::max(max_draws, counts.pending_draws);
+            max_groups = std::max(max_groups, counts.pending_groups);
+        }
+        std::cout << "HUD preview at " << renderer.frame_rate_now() << " FPS, peak pending draws " << max_draws
+                  << ", groups " << max_groups << '\n';
+        expect(!recorded && !max_draws && !max_groups, "held redraws never record replay geometry");
+        expect(renderer.frames_presented() == before && pixel() == 0xff00ff00,
+            "edits change the held target without advancing gameplay");
+        const auto held = renderer.replay_counts();
+        expect(held.older_draws == draws && held.newer_draws == draws, "the paused gameplay pair survives editing");
+        // A running menu still owns input at the first flip.
+        for (int i = 0; i < 2; ++i) {
+            expect(game_flip() == direct, "gameplay resumes at the selected rate");
+            const auto resumed = renderer.replay_counts();
+            expect(resumed.older_draws == draws && resumed.newer_draws == draws,
+                "resumed pairs contain only the two gameplay draws per frame");
+            renderer.set_game_input(true);
+        }
+        expect(renderer.frames_presented() == before + 2 && pixel() == 0xff2255cc,
+            "the first two resumed flips restore the gameplay image");
+    }
+    renderer.set_still(true);
+    expect(!edit(0) && game_flip(), "a nested HUD preview leaves photo mode presenting directly");
+    renderer.set_still(false);
+    expect(!game_flip(), "leaving photo mode restores interpolation");
+}
+
+void primitive_contracts(gpu::VulkanRenderer &renderer, bool hud_preview = false) {
     const bool trace_fb = std::getenv("MHP3RD_TRACE_FB_TEXTURES") != nullptr;
     const bool trace_3d = std::getenv("MHP3RD_TRACE_3D") != nullptr;
     std::ostringstream trace;
@@ -1165,6 +1228,7 @@ void primitive_contracts(gpu::VulkanRenderer &renderer) {
     draw.projection[15] = 0;
     draw.primitive_count = 3;
     renderer.set_frame_rate_auto(false);
+    if (hud_preview) return hud_preview_contracts(renderer, memory, clear, draw, pixel);
     renderer.set_frame_rate(settings::FrameRate::Fps60);
     const auto presented_before = renderer.frames_presented();
     const int replay_frames = std::getenv("MHP3RD_CHECK_REPLAY") ? 160 : 16;
@@ -1964,19 +2028,9 @@ public:
         return 0xffffffff;
     }
 };
-void media_renderer_contracts(MediaFixture &fixture, gpu::VulkanRenderer &renderer) {
-    clear_environment("MHP3RD_HUD_LAYOUT");
+void enqueue_ge_clear(MediaFixture &fixture) {
     auto &memory = fixture.runtime.memory();
-    constexpr std::uint32_t frame = 0x08840000, list = 0x08810000, vertices = 0x08830000;
-    expect(fixture.call("sceDisplay", "sceDisplaySetMode", {0, 480, 272}) == 0, "renderer-backed display mode import");
-    for (std::uint32_t i = 0; i < 480 * 272; ++i) memory.store32(frame + i * 4, 0xff443322);
-    expect(fixture.call("sceDisplay", "sceDisplaySetFrameBuf", {frame, 480, 3, 1}) == 0,
-        "RAM movie frame HLE flip succeeds");
-    std::vector<std::uint8_t> pixels;
-    std::uint32_t width{}, height{};
-    expect(renderer.read_frame(pixels, width, height), "HLE movie frame reaches renderer");
-    expect(pixels.size() == 480 * 272 * 4 && pixels[0] == 0x22 && pixels[1] == 0x33 && pixels[2] == 0x44,
-        "HLE movie upload preserves guest RGBA bytes");
+    constexpr std::uint32_t list = 0x08810000, vertices = 0x08830000;
     const auto command = [](std::uint32_t op, std::uint32_t data = 0) { return (op << 24) | (data & 0xffffff); };
     const std::vector<std::uint32_t> commands{command(0x10, 0x080000),
         command(0x12, (1u << 23) | (3u << 7) | (7u << 2)), command(1, vertices & 0xffffff), command(0x9c, 0),
@@ -1993,6 +2047,56 @@ void media_renderer_contracts(MediaFixture &fixture, gpu::VulkanRenderer &render
     auto id = fixture.call("sceGe_user", "sceGeListEnQueue", {list, 0, 0xffffffff, 0});
     expect(id > 0 && id < 0xffff, "renderer-backed GE list enqueues");
     expect(fixture.call("sceGe_user", "sceGeListSync", {id, 0}) == 0, "GE list sink completes actual GPU commands");
+}
+
+void paused_hud_menu_contracts(MediaFixture &fixture, gpu::VulkanRenderer &renderer) {
+    auto &layer = ui::Layer::get();
+    expect(layer.attach(renderer), "HUD preview attaches the real menu");
+    if (!layer.attached()) return;
+    renderer.set_frame_rate(settings::FrameRate::Fps60);
+    enqueue_ge_clear(fixture);
+    struct Edits {
+        std::uint64_t before;
+        int count{};
+    } edits{renderer.frames_presented()};
+    // The flip draws the gameplay overlay first. Only edit once the paused
+    // menu has taken over and the synthetic display list is held.
+    ImGuiContextHook hook;
+    hook.Type = ImGuiContextHookType_NewFramePost;
+    hook.UserData = &edits;
+    hook.Callback = [](ImGuiContext *, ImGuiContextHook *entry) {
+        auto &state = *static_cast<Edits *>(entry->UserData);
+        auto &menu = ui::Layer::get();
+        if (menu.renderer().frames_presented() == state.before) return;
+        settings::current().hud.blocks[0].x = 0.01f * ++state.count;
+        if (state.count >= 3) menu.request_menu_close();
+    };
+    const auto id = ImGui::AddContextHook(ImGui::GetCurrentContext(), &hook);
+    const auto submitted = renderer.draws_submitted();
+    layer.request_menu_close();
+    fixture.call("sceDisplay", "sceDisplaySetFrameBuf", {0x04000000, 512, 3, 1});
+    ImGui::RemoveContextHook(ImGui::GetCurrentContext(), id);
+    expect(edits.count == 3 && renderer.draws_submitted() == submitted + 3,
+        "each paused HUD change redraws the held GE list exactly once");
+    const auto counts = renderer.replay_counts();
+    expect(counts.newer_draws == 1 && !counts.pending_draws && !counts.pending_groups,
+        "the paused menu keeps only the original GE clear in interpolation history");
+}
+
+void media_renderer_contracts(MediaFixture &fixture, gpu::VulkanRenderer &renderer) {
+    clear_environment("MHP3RD_HUD_LAYOUT");
+    auto &memory = fixture.runtime.memory();
+    constexpr std::uint32_t frame = 0x08840000;
+    expect(fixture.call("sceDisplay", "sceDisplaySetMode", {0, 480, 272}) == 0, "renderer-backed display mode import");
+    for (std::uint32_t i = 0; i < 480 * 272; ++i) memory.store32(frame + i * 4, 0xff443322);
+    expect(fixture.call("sceDisplay", "sceDisplaySetFrameBuf", {frame, 480, 3, 1}) == 0,
+        "RAM movie frame HLE flip succeeds");
+    std::vector<std::uint8_t> pixels;
+    std::uint32_t width{}, height{};
+    expect(renderer.read_frame(pixels, width, height), "HLE movie frame reaches renderer");
+    expect(pixels.size() == 480 * 272 * 4 && pixels[0] == 0x22 && pixels[1] == 0x33 && pixels[2] == 0x44,
+        "HLE movie upload preserves guest RGBA bytes");
+    enqueue_ge_clear(fixture);
     expect(fixture.call("sceDisplay", "sceDisplaySetFrameBuf", {0x04000000, 512, 3, 1}) == 0,
         "GE framebuffer HLE flip succeeds");
     expect(ge_replay_run_count() == 1, "rendered flip keeps its list for HUD and photo replay");
@@ -8432,6 +8536,7 @@ int run_contracts(int scripts) {
     settings.fullscreen = false;
     settings.background_gamepad = true;
     settings.frame_rate = settings::FrameRate::Fps30;
+    if (scripts == 11) settings.present_mode = settings::PresentMode::Immediate;
     SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     // Keep attached hardware out of this process's deterministic virtual-pad fixtures.
@@ -8484,6 +8589,13 @@ int run_contracts(int scripts) {
         return 1;
     }
     auto &renderer = *selected;
+    if (scripts == 11) {
+        primitive_contracts(renderer, true);
+        paused_hud_menu_contracts(fixture, renderer);
+        renderer.shutdown();
+        std::filesystem::remove_all(sandbox);
+        return failures ? 1 : 0;
+    }
     if (scripts == 10) {
         actor_shadow_pixel_contracts(renderer);
         renderer.shutdown();
@@ -9433,6 +9545,8 @@ int main(int argc, char **argv) {
                 mode = 9;
             else if (std::string_view(argv[1]) == "--actor-shadows")
                 mode = 10;
+            else if (std::string_view(argv[1]) == "--hud-preview")
+                mode = 11;
             else {
                 std::cerr << "FAIL: unknown test mode\n";
                 return 2;

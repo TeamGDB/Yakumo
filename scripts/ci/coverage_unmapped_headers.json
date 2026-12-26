@@ -68,8 +68,8 @@
     "reason": "Reviewed documentation-only additions for physical scancodes and owned window lifecycle commands. Parsing, input/release behavior and rejection cases are tested in the out-of-line implementation; no executable header body changed."
   },
   "profiles/mhp3rd/host/gpu/vulkan_renderer.hpp": {
-    "sha256": "f6bd0c182e4b1beeba42b54f96d2d5490f16fc4cb765c2245edd238e1599a0e9",
-    "reason": "The GPU interpolation and async matching accessors are declarations only. PadState carries the Dual Blades gesture side as an aggregate field. Renderer and SDL tests cover hardware fallbacks, side selection and cancellation."
+    "sha256": "37221011f3a8c1467c9fae4e32ee517be57788104d7fe1b54038d84847ccd931",
+    "reason": "FrameKind and ReplayCounts are declarations only. The HUD preview renderer test covers frame selection and replay counts in the out-of-line implementations. Renderer and SDL tests also cover GPU fallbacks and Dual Blades gesture selection and cancellation."
   },
   "profiles/mhp3rd/host/gpu/texture_pack_import.hpp": {
     "sha256": "238e36ba2e5b2ce197d432c60bf80cde774e28d3f4eb8bcb3eb80412eab41b5a",

@@ -349,7 +349,7 @@ bool run_paused_menu(Runtime &rt, gpu::VulkanRenderer &renderer) {
         extent = size;
         hidden = gpu::hud::hidden();
         if (!media().last_frame.start) return;
-        renderer.begin_frame();
+        renderer.begin_frame(gpu::VulkanRenderer::FrameKind::Ui);
         replay_frame(rt, renderer);
     });
 }

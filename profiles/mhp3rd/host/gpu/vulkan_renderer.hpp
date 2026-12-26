@@ -139,7 +139,9 @@ public:
 
     [[nodiscard]] bool quit_requested() const noexcept;
 
-    void begin_frame();
+    // Ui frames end with present_ui(), even when redrawing held display lists.
+    enum class FrameKind { Game, Ui };
+    void begin_frame(FrameKind kind = FrameKind::Game);
     // Call before walking each display list. Guest memory cannot change while a
     // list is walked, so texture contents are hashed once per list, not per draw.
     void begin_display_list();
@@ -340,6 +342,10 @@ public:
 
     [[nodiscard]] std::uint64_t frames_presented() const noexcept;
     [[nodiscard]] std::uint64_t draws_submitted() const noexcept;
+    struct ReplayCounts {
+        std::size_t pending_draws, pending_groups, older_draws, newer_draws;
+    };
+    [[nodiscard]] ReplayCounts replay_counts() const noexcept;
     [[nodiscard]] CameraReading camera() const noexcept;
 
 private:
