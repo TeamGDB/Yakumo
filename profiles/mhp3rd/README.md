@@ -539,8 +539,10 @@ Tap for note 1, flick right or down for note 2, and flick up or left for note 3.
 
 For **Long Sword**, a side flick supplies the matching analog direction for
 a fade slash. The gesture locks after choosing a direction or holding
-still for 110 ms. Short taps and flicks last 85 ms after lift so the 30 Hz
-game can sample them. Lift and touch again to choose another action.
+still for 110 ms. Short taps and flicks last up to 85 ms after lift so the
+30 Hz game can sample them. If a flick becomes unavailable, its buttons and
+stick override stop immediately, even during that pulse. Touch again to
+repeat the flick when the window reopens.
 
 For **Dual Blades**, flick left or right to attack on that side without
 turning the hunter. You can leave the movement stick centered.

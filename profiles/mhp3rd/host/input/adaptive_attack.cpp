@@ -40,6 +40,9 @@ AttackProfile secondary_profile(AttackProfile profile) {
     }
 }
 namespace {
+bool is_flick(AttackDirection d) {
+    return d >= AttackDirection::Up && d <= AttackDirection::Right;
+}
 bool guard_selector(AttackProfile p) {
     return p == AttackProfile::Guard || p == AttackProfile::LanceGuard || p == AttackProfile::GunlanceGuard;
 }
@@ -153,19 +156,23 @@ void AdaptiveAttack::move(std::uint64_t id, Point at, std::uint64_t ms) {
     }
     // Check a new flick once. Closing the window after the game accepts it
     // must not release an ongoing charge or change a held guard.
-    const bool closed = swipes_ && selected_ >= AttackDirection::Up && selected_ <= AttackDirection::Right &&
-        !(swipes_->enabled & (1u << static_cast<unsigned>(selected_)));
+    const bool closed =
+        swipes_ && is_flick(selected_) && !(swipes_->enabled & (1u << static_cast<unsigned>(selected_)));
     if (selected_ != AttackDirection::Pending && (closed || !allowed(selected_)))
         selected_ = guard_selector(profile_) ? AttackDirection::Pending : AttackDirection::Blocked;
 }
 
 void AdaptiveAttack::set_available(std::optional<std::uint8_t> mask) {
     available_ = mask;
+    if (profile_ != AttackProfile::LongSword || !mask) return;
+    // A window can close and reopen between pad reads. Keep the canceled
+    // contact blocked until lift, and discard any canceled release pulse.
+    if (is_flick(selected_) && !allowed(selected_)) selected_ = AttackDirection::Blocked;
+    if (is_flick(pulse_) && !allowed(pulse_)) pulse_ = AttackDirection::None;
 }
 bool AdaptiveAttack::allowed(AttackDirection direction) const {
-    const bool flick = direction >= AttackDirection::Up && direction <= AttackDirection::Right;
     return direction != AttackDirection::Blocked &&
-        (!flick || ((gesture_directions(profile_) >> static_cast<unsigned>(direction)) & 1u)) &&
+        (!is_flick(direction) || ((gesture_directions(profile_) >> static_cast<unsigned>(direction)) & 1u)) &&
         (profile_ != AttackProfile::LongSword || !available_ ||
             ((*available_ >> static_cast<unsigned>(direction)) & 1u));
 }

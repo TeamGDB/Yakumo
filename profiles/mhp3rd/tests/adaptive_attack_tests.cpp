@@ -829,6 +829,8 @@ void great_sword() {
     a.begin(1, {0, 0}, 50, 1000, P::GreatSword);
     a.move(1, {0, -50}, 1010);
     check(a.output(1010).buttons == 0x1000, "GS upward flick starts charge without waiting for primary hold");
+    a.set_available(0);
+    check(a.output(1011).buttons == 0x1000, "a Long Sword availability update cannot release a Great Sword charge");
     a.end(1, 1020, false);
     check(a.output(1020).buttons == 0, "even a short upward GS charge releases immediately");
     a.begin(1, {0, 0}, 50, 2000, P::GreatSword);
@@ -1668,6 +1670,53 @@ void available_choices() {
     check(!c.available(), "interface never advertises quest combo arrows");
 }
 
+void long_sword_window_reopens() {
+    using D = AttackDirection;
+    constexpr auto left = 1u << static_cast<unsigned>(D::Left);
+    constexpr auto strike = 1u << static_cast<unsigned>(D::Primary);
+    AdaptiveControls c;
+    c.set_layout(default_adaptive_layout(), {0, 0, 1000, 600}, 1);
+    c.set_attack_profile(AttackProfile::LongSword);
+    c.set_weapon_posture(WeaponPosture::Drawn);
+    const auto at = c.placed(AdaptiveElement::Attack).centre;
+    const Point target{at.x - 80, at.y};
+    const auto fading = [&](unsigned t) { return c.buttons(t) == 0x3000 && c.stick(t).x == -1; };
+    const auto silent = [&](unsigned t) { return c.buttons(t) == 0 && c.stick(t).x == 0; };
+
+    c.set_available(left);
+    c.finger_down(1, at, 100);
+    c.finger_move(1, target, 110);
+    check(fading(110), "Long Sword left fade sends Triangle + Circle and full left stick");
+    c.set_available(std::nullopt);
+    check(fading(111), "unknown availability preserves an accepted flick");
+    c.set_available(strike);
+    check(silent(112), "losing just the fade route cancels both buttons and movement");
+    c.set_available(left | strike);
+    check(silent(113), "reopening the route cannot replay a held fade");
+    c.finger_move(1, target, 230);
+    c.finger_up(1, 240);
+    check(silent(240), "the canceled contact cannot become a strike or queue a pulse on lift");
+
+    c.finger_down(2, at, 300);
+    c.finger_move(2, target, 310);
+    c.finger_up(2, 320);
+    check(fading(320), "a fresh flick can start a new fade pulse");
+    c.set_available(left);
+    check(fading(321), "closing an unrelated route preserves the fade pulse");
+    c.set_available(0);
+    check(silent(322), "closing the window cancels a released fade");
+    c.set_available(left);
+    check(silent(323) && silent(404), "a canceled fade cannot return during its 85 ms pulse");
+
+    c.finger_down(3, at, 500);
+    c.finger_move(3, target, 510);
+    check(fading(510), "a new touch works after pulse cancellation");
+    c.set_available(0);
+    c.set_available(std::nullopt);
+    check(silent(511), "a closure between reads still cancels the flick when the next state is unknown");
+    c.finger_up(3, 520);
+}
+
 void touch_comfort() {
     using E = AdaptiveElement;
     AdaptiveControls c;
@@ -2420,6 +2469,7 @@ int main() {
     bow_toggle_controls();
     touch_comfort();
     available_choices();
+    long_sword_window_reopens();
     compact_movement();
     camera_taps();
     weapon_profiles();
