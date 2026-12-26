@@ -160,6 +160,12 @@ L preparation advances only on pad reads consumed by the game. Vertical motion
 becomes camera input. Canceled contacts, recognized swipes and long holds do not
 also use an item on release. Explicit buttons win where areas overlap.
 
+With Bow or either bowgun drawn, the first touch on Items or fire takes
+priority. A second touch on Items cannot interrupt a shot or charge. If you
+touch Items first, wait for the swipe to lift and the game to read the
+release after the last queued selection, then press fire again. A blocked
+touch never fires later.
+
 An item tap sends ordinary Square: use while sheathed, sheathe while drawn.
 The exception is a confirmed drawn Sword and Shield: the tap sends native
 R + Square to use the item without sheathing. All twelve weapon layouts
