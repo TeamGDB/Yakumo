@@ -397,20 +397,34 @@ void test_adaptive_settings() {
             "all three touch modes round trip with distinct names");
     }
     auto edited = from_entries({});
+    check(edited.touch_layout == TouchLayout::Psp, "PSP remains the default touch layout");
     edited.touch_layout = TouchLayout::Adaptive;
     edited.touch_adaptive.at(AdaptiveElement::Attack).x = 0.45f;
     edited.touch_adaptive.at(AdaptiveElement::Attack).buttons = 0x8000;
     edited.touch_adaptive.at(AdaptiveElement::DPad).shown = true;
+    check(!edited.touch_adaptive.at(AdaptiveElement::Scope).shown, "the dedicated bowgun scope starts hidden");
+    edited.touch_adaptive.at(AdaptiveElement::Scope) = {Anchor::Left, .32f, .22f, .045f, 0, true};
+    edited.touch_adaptive.at(AdaptiveElement::Reload) = {Anchor::Right, .33f, .27f, .055f, 0, false};
     edited.touch_adaptive_hub.at(AdaptiveElement::Alternate).x = .30f;
     edited.touch_adaptive_hub.floating_stick = false;
     edited.touch_adaptive_interface.at(AdaptiveElement::LeftShoulder).size = .07f;
-    const auto again = from_entries(to_entries(edited));
+    auto entries = to_entries(edited);
+    const auto again = from_entries(entries);
     check(again.touch_adaptive_hub == edited.touch_adaptive_hub &&
             again.touch_adaptive_interface == edited.touch_adaptive_interface,
         "Village and Interface layouts persist independently of the Quest layout");
     check(again.touch_adaptive == edited.touch_adaptive && again.touch_action == default_action_layout() &&
             again.touch_psp == default_psp_layout(),
         "Adaptive positions/bindings/visibility persist independently");
+    check(entries.erase("input.touch_adaptive.scope") == 1, "the Bowgun scope has its own saved placement");
+    check(entries.erase("input.touch_adaptive.reload") == 1, "Reload has its own saved placement");
+    const auto previous = from_entries(entries);
+    for (auto element : {AdaptiveElement::Scope, AdaptiveElement::Reload})
+        check(previous.touch_adaptive.at(element) == default_adaptive_layout().at(element) &&
+                previous.touch_adaptive.at(element).shown == (element == AdaptiveElement::Reload),
+            "older layouts receive a hidden scope and visible reload at their default positions");
+    check(previous.touch_adaptive.at(AdaptiveElement::Attack) == edited.touch_adaptive.at(AdaptiveElement::Attack),
+        "adding scope and reload preserves the player's attack button");
     const auto migrated = from_entries({{"input.touch_adaptive.attack", "left 0.5 0.5 0.1 0x8000 1"},
         {"input.touch_adaptive.dpad", "left 0.2 0.4 0.09 0x0000 0"}});
     check(
@@ -422,10 +436,14 @@ void test_adaptive_settings() {
         "fixed movement choice persists independently");
     const auto bad = from_entries({{"input.touch_adaptive.version", "2"}, {"input.touch_layout", "unknown"},
         {"input.touch_adaptive.attack", "bad"}, {"input.touch_adaptive.r3", "right 0.075 0.925 0.04 0x2000 1"},
+        {"input.touch_adaptive.scope", "right 0.13 0.215 0.04 0x2000 1"},
+        {"input.touch_adaptive.reload", "right 0.315 0.215 0.045 0x4000 1"},
         {"input.touch_adaptive.pause", "right 0.055 0.08 0.035 0x2000 0"}});
     check(bad.touch_layout == TouchLayout::Psp &&
             bad.touch_adaptive.at(AdaptiveElement::Attack) == default_adaptive_layout().at(AdaptiveElement::Attack) &&
             bad.touch_adaptive.at(AdaptiveElement::R3).buttons == 0 &&
+            bad.touch_adaptive.at(AdaptiveElement::Scope).buttons == 0 &&
+            bad.touch_adaptive.at(AdaptiveElement::Reload).buttons == 0 &&
             bad.touch_adaptive.at(AdaptiveElement::Pause).shown &&
             bad.touch_adaptive.at(AdaptiveElement::Pause).buttons == 0,
         "invalid Adaptive settings preserve defaults and cannot remove menu access");

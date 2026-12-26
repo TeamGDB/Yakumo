@@ -18,14 +18,14 @@
 
 namespace mhp3rd::settings {
 input::touch::AdaptiveLayout &adaptive_layout(Settings &s, input::touch::AdaptiveMode mode) {
-    return mode == input::touch::AdaptiveMode::Hub      ? s.touch_adaptive_hub
-        : mode == input::touch::AdaptiveMode::Interface ? s.touch_adaptive_interface
-                                                        : s.touch_adaptive;
+    return mode == input::touch::AdaptiveMode::Hub  ? s.touch_adaptive_hub
+        : input::touch::uses_interface_layout(mode) ? s.touch_adaptive_interface
+                                                    : s.touch_adaptive;
 }
 const input::touch::AdaptiveLayout &adaptive_layout(const Settings &s, input::touch::AdaptiveMode mode) {
-    return mode == input::touch::AdaptiveMode::Hub      ? s.touch_adaptive_hub
-        : mode == input::touch::AdaptiveMode::Interface ? s.touch_adaptive_interface
-                                                        : s.touch_adaptive;
+    return mode == input::touch::AdaptiveMode::Hub  ? s.touch_adaptive_hub
+        : input::touch::uses_interface_layout(mode) ? s.touch_adaptive_interface
+                                                    : s.touch_adaptive;
 }
 
 namespace {

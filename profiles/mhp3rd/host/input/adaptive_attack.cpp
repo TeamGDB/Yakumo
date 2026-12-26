@@ -6,12 +6,11 @@
 namespace mhp3rd::input::touch {
 
 bool weapon_profile(AttackProfile profile) {
-    return profile == AttackProfile::LongSword || profile == AttackProfile::GreatSword ||
-        profile == AttackProfile::SwordAndShield || profile == AttackProfile::DualBlades ||
-        profile == AttackProfile::Hammer || profile == AttackProfile::Bow;
+    return profile >= AttackProfile::LongSword && profile <= AttackProfile::Bow;
 }
 bool ranged_profile(AttackProfile profile) {
-    return profile == AttackProfile::Bow;
+    return profile == AttackProfile::LightBowgun || profile == AttackProfile::HeavyBowgun ||
+        profile == AttackProfile::Bow;
 }
 AttackProfile secondary_profile(AttackProfile profile) {
     using P = AttackProfile;
@@ -24,6 +23,16 @@ AttackProfile secondary_profile(AttackProfile profile) {
         return P::HammerCharge;
     case P::DualBlades:
         return P::DemonToggle;
+    case P::HuntingHorn:
+    case P::SwitchAxe:
+        return P::WeaponAction;
+    case P::LightBowgun:
+    case P::HeavyBowgun:
+        return P::BowgunAim;
+    case P::Lance:
+        return P::LanceGuard;
+    case P::Gunlance:
+        return P::GunlanceGuard;
     case P::Bow:
         return P::Aim;
     default:
@@ -32,39 +41,70 @@ AttackProfile secondary_profile(AttackProfile profile) {
 }
 namespace {
 bool guard_selector(AttackProfile p) {
-    return p == AttackProfile::Guard;
+    return p == AttackProfile::Guard || p == AttackProfile::LanceGuard || p == AttackProfile::GunlanceGuard;
 }
 bool captured_r(AttackProfile p) {
     return p == AttackProfile::HammerCharge || p == AttackProfile::DemonToggle || p == AttackProfile::GreatSwordGuard ||
-        p == AttackProfile::Aim;
+        p == AttackProfile::WeaponAction || p == AttackProfile::Aim;
 }
-}
-std::uint8_t gesture_directions(AttackProfile profile) {
-    constexpr auto up = 1u << static_cast<unsigned>(AttackDirection::Up);
-    constexpr auto down = 1u << static_cast<unsigned>(AttackDirection::Down);
-    constexpr auto left = 1u << static_cast<unsigned>(AttackDirection::Left);
-    constexpr auto right = 1u << static_cast<unsigned>(AttackDirection::Right);
+
+// Each flick is one native button chord. Keep the arrows and emitted buttons
+// on the same table so unused directions cannot trigger a different attack.
+struct Flicks {
+    std::uint16_t up, down, left, right;
+};
+constexpr Flicks flicks(AttackProfile profile) {
+    using P = AttackProfile;
+    constexpr std::uint16_t triangle = 0x1000u, circle = 0x2000u, both = triangle | circle;
+    constexpr std::uint16_t select = 0x0001u, guard = 0x0200u;
     switch (profile) {
-    case AttackProfile::LongSword:
-    case AttackProfile::GreatSword:
-    case AttackProfile::SwordAndShield:
-        return up | down | left | right;
-    case AttackProfile::DualBlades:
-        return up | left | right;
-    case AttackProfile::Hammer:
-        return right;
-    case AttackProfile::Bow:
-        return up;
-    case AttackProfile::Guard:
-        return down | left | right;
+    case P::LongSword:
+        return {circle, both, both, both};
+    case P::GreatSword:
+        return {triangle, both, select, circle};
+    case P::SwordAndShield:
+        return {both, circle, circle, select};
+    case P::DualBlades:
+        return {both, 0, circle, circle};
+    case P::Hammer:
+        return {0, 0, 0, circle};
+    case P::HuntingHorn:
+        return {both, select, both, circle};
+    case P::Lance:
+        return {circle, select, 0, both};
+    case P::Gunlance:
+        return {both, guard | both, 0, circle};
+    case P::SwitchAxe:
+        return {select, both, 0, circle};
+    case P::LightBowgun:
+        return {select, 0, 0, 0};
+    case P::HeavyBowgun:
+        return {select, 0, both, 0};
+    case P::Bow:
+        return {circle, 0, 0, 0};
+    case P::BowgunAim:
+        return {guard, 0, 0, 0};
+    case P::Guard:
+        return {0, guard | triangle, guard | circle, guard | circle};
+    case P::LanceGuard:
+        return {guard | triangle, 0, guard | triangle, guard | circle};
+    case P::GunlanceGuard:
+        return {0, 0, guard | triangle, 0};
     default:
-        return 0;
+        return {};
     }
+}
+} // namespace
+std::uint8_t gesture_directions(AttackProfile profile) {
+    const auto routes = flicks(profile);
+    const auto bit = [](AttackDirection d) { return 1u << static_cast<unsigned>(d); };
+    return static_cast<std::uint8_t>((routes.up ? bit(AttackDirection::Up) : 0u) |
+        (routes.down ? bit(AttackDirection::Down) : 0u) | (routes.left ? bit(AttackDirection::Left) : 0u) |
+        (routes.right ? bit(AttackDirection::Right) : 0u));
 }
 
 bool AdaptiveAttack::begin(std::uint64_t id, Point at, float radius, std::uint64_t ms, AttackProfile profile) {
-    if ((profile >= AttackProfile::HuntingHorn && profile <= AttackProfile::HeavyBowgun) || owner_ ||
-        !std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(radius) || radius <= 0.0f)
+    if (owner_ || !std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(radius) || radius <= 0.0f)
         return false;
     profile_ = profile;
     bow_hold_ = false;
@@ -103,7 +143,7 @@ void AdaptiveAttack::move(std::uint64_t id, Point at, std::uint64_t ms) {
     if (profile_ == AttackProfile::Guard && -y >= threshold_ && -y >= std::abs(x)) return;
     // A long press has already selected the primary action. It cannot turn
     // into another attack on a later motion event.
-    if (!guard_selector(profile_) && ms - started_ >= kHoldMs) {
+    if (!guard_selector(profile_) && profile_ != AttackProfile::BowgunAim && ms - started_ >= kHoldMs) {
         selected_ = AttackDirection::Primary;
     } else if (std::hypot(x, y) >= threshold_) {
         if (std::abs(x) > std::abs(y))
@@ -111,7 +151,11 @@ void AdaptiveAttack::move(std::uint64_t id, Point at, std::uint64_t ms) {
         else
             selected_ = y < 0.0f ? AttackDirection::Up : AttackDirection::Down;
     }
-    if (selected_ != AttackDirection::Pending && !allowed(selected_))
+    // Check a new flick once. Closing the window after the game accepts it
+    // must not release an ongoing charge or change a held guard.
+    const bool closed = swipes_ && selected_ >= AttackDirection::Up && selected_ <= AttackDirection::Right &&
+        !(swipes_->enabled & (1u << static_cast<unsigned>(selected_)));
+    if (selected_ != AttackDirection::Pending && (closed || !allowed(selected_)))
         selected_ = guard_selector(profile_) ? AttackDirection::Pending : AttackDirection::Blocked;
 }
 
@@ -132,13 +176,14 @@ void AdaptiveAttack::end(std::uint64_t id, std::uint64_t ms, bool canceled) {
     // Releasing a charged/guarded hold must release its button immediately.
     const bool release_hold = profile_ == AttackProfile::HammerCharge || profile_ == AttackProfile::GreatSwordGuard ||
         profile_ == AttackProfile::Aim ||
-        ((profile_ == AttackProfile::Bow) && chosen == AttackDirection::Primary && ms >= started_ &&
+        (ranged_profile(profile_) && chosen == AttackDirection::Primary && ms >= started_ &&
             ms - started_ >= kHoldMs) ||
         (profile_ == AttackProfile::Bow && bow_hold_) ||
         (profile_ == AttackProfile::GreatSword &&
             (chosen == AttackDirection::Up ||
                 (chosen == AttackDirection::Primary && ms >= started_ && ms - started_ >= kHoldMs))) ||
-        (guard_selector(profile_) && ms >= started_ && ms - started_ >= kHoldMs);
+        ((guard_selector(profile_) || profile_ == AttackProfile::WeaponAction) && ms >= started_ &&
+            ms - started_ >= kHoldMs);
     const bool valid = !canceled && ms >= started_ && !release_hold && allowed(chosen);
     clear();
     if (valid) {
@@ -169,50 +214,32 @@ AttackDirection AdaptiveAttack::direction(std::uint64_t ms) const {
 AttackOutput AdaptiveAttack::output(std::uint64_t ms) const {
     const auto d = direction(ms);
     if (profile_ == AttackProfile::Off || !allowed(d)) return {};
+    // A scope flick is always a short R on release, even if the thumb lingers.
+    // The touch controller handles the separate latched quick-aim tap.
+    if (profile_ == AttackProfile::BowgunAim && (owner_ || d != AttackDirection::Up)) return {};
     if (captured_r(profile_)) return d == AttackDirection::None ? AttackOutput{} : AttackOutput{0x0200u, 0};
-    if (profile_ == AttackProfile::Guard) {
-        if (d == AttackDirection::None) return {};
-        if (d == AttackDirection::Down) return {0x1200u, 0};
-        if (d == AttackDirection::Left || d == AttackDirection::Right) return {0x2200u, 0};
+    if (guard_selector(profile_) && (d == AttackDirection::Pending || d == AttackDirection::Primary))
         return {0x0200u, 0};
-    }
-    if (profile_ != AttackProfile::LongSword) {
-        if (d == AttackDirection::None || d == AttackDirection::Pending) return {};
-        if (d == AttackDirection::Primary) return {0x1000u, 0};
-        switch (profile_) {
-        case AttackProfile::Bow:
-            return {static_cast<std::uint16_t>(d == AttackDirection::Up && !bow_hold_ ? 0x2000u : 0x3000u), 0};
-        default:
-            break;
-        }
-        if (profile_ == AttackProfile::GreatSword) {
-            if (d == AttackDirection::Up) return {0x1000u, 0};
-            if (d == AttackDirection::Down) return {0x3000u, 0};
-            if (d == AttackDirection::Left) return {0x0001u, 0}; // native kick
-            return {0x2000u, 0};
-        }
-        if (profile_ == AttackProfile::Hammer) return {0x2000u, 0}; // the only flick is the native side swing
-        if (profile_ == AttackProfile::SwordAndShield) {
-            if (d == AttackDirection::Right) return {0x0001u, 0};      // native spinning slash (Select)
-            if (d == AttackDirection::Down) return {0x2000u, 0, true}; // neutral Circle: horizontal chain
-            if (d == AttackDirection::Up) return {0x3000u, 0};
-            // Keep Circle with the player's movement until forward shield input is verified.
-            return {0x2000u, 0};
-        }
-        if (d == AttackDirection::Up) return {0x3000u, 0};
-        return {0x2000u, profile_ == AttackProfile::DualBlades && d == AttackDirection::Left ? -1.f : 0.f};
-    }
+    const auto routes = flicks(profile_);
     switch (d) {
     case AttackDirection::Primary:
-        return {0x1000u, 0.0f};
+        if (profile_ == AttackProfile::LightBowgun || profile_ == AttackProfile::HeavyBowgun) return {0x2000u, 0};
+        return {0x1000u, 0};
     case AttackDirection::Up:
-        return {0x2000u, 0.0f};
+        // A late Bow flick adds Circle to the charge without releasing Triangle.
+        if (profile_ == AttackProfile::Bow && bow_hold_) return {0x3000u, 0};
+        return {routes.up, 0, profile_ == AttackProfile::HuntingHorn || profile_ == AttackProfile::LanceGuard};
     case AttackDirection::Down:
-        return {0x3000u, 0.0f};
+        return {routes.down, 0, false, profile_ == AttackProfile::SwordAndShield};
     case AttackDirection::Left:
-        return {0x3000u, -1.0f};
+        // Dual Blades use the native side selector. Deflecting the movement
+        // stick here would turn the hunter before the attack starts.
+        return {routes.left, profile_ == AttackProfile::LongSword ? -1.f : 0.f, false,
+            profile_ == AttackProfile::HuntingHorn || profile_ == AttackProfile::LanceGuard ||
+                profile_ == AttackProfile::DualBlades};
     case AttackDirection::Right:
-        return {0x3000u, 1.0f};
+        return {routes.right, profile_ == AttackProfile::LongSword ? 1.f : 0.f, false,
+            profile_ == AttackProfile::DualBlades};
     default:
         return {};
     }

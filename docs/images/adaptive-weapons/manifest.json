@@ -1,6 +1,6 @@
 {
   "pack": 2,
-  "revision": 3,
+  "revision": 4,
   "format": "SVG",
   "viewBox": "0 0 64 64",
   "color": "#F1EDD8",
@@ -22,16 +22,21 @@
     "hammer-upswing",
     "hammer-spin",
     "bow",
-    "coating"
+    "coating",
+    "hunting-horn",
+    "lance",
+    "gunlance",
+    "switch-axe",
+    "light-bowgun",
+    "heavy-bowgun",
+    "recital",
+    "morph",
+    "ammunition"
   ],
   "frames": [
     "button",
     "button-pressed"
   ],
-  "sheets": [
-    "icon-sheet",
-    "control-clusters"
-  ],
-  "status": "Integrated locally as baked vector geometry; device gameplay validation pending",
+  "status": "Built-in Adaptive vector glyphs. Device gameplay validation remains partial.",
   "origin": "Independently drawn; no traced or extracted game artwork"
 }

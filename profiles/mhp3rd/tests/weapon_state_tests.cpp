@@ -242,9 +242,57 @@ void test_posture() {
     weapon::refresh(empty);
 }
 
-void test_actions() {
+void test_scope() {
     BufferRam ram(0x08800000u, 0x03800000u);
-    constexpr auto manager = 0x09000000u, actor = 0x09100000u, vt = 0x09300000u, table = 0x09400000u;
+    constexpr auto table = 0x09000000u, actor = 0x0C000000u - 0x1458u, vt = 0x09300000u;
+    ram.store32(0x0A05E600u, 0x336F574Du);
+    ram.store32(0x0A05E608u, 0x0A05E600u);
+    const char name[] = "game_task.ovl";
+    for (unsigned i = 0; i < sizeof(name); ++i) ram.store8(0x0A05E620u + i, name[i]);
+    ram.store32(0x088B6B68u, 0x8C420008u);
+    ram.store32(0x088E49C8u, 0x30420008u);
+    ram.store32(0x09FBE794u, table);
+    ram.store32(vt + 0xA8u, 0x088A58DCu);
+    const auto arm = [&](std::uint32_t at, std::uint8_t kind) {
+        equip(ram, kind, 1u);
+        ram.store32(table + 8u, at);
+        ram.store32(at, vt);
+        ram.store16(at + 0x60u, 0u);
+        ram.store8(at + 0x62u, static_cast<std::uint8_t>(kind - 5u));
+        ram.store32(at + 0x27Cu, 8u);
+        ram.store32(at + 0xBB0u, 0x1001u);
+    };
+    for (auto type : {weapon::Type::LightBowgun, weapon::Type::HeavyBowgun}) {
+        arm(actor, static_cast<std::uint8_t>(type));
+        weapon::refresh(ram);
+        check(weapon::scope_active(), "a drawn bowgun can scope with exactly the camera's hunter extent");
+        ram.store32(actor + 0xBB0u, 0xFFFFEFFFu);
+        check(weapon::scope_active(), "scope is a flip snapshot");
+        check(!weapon::refresh(ram) && !weapon::scope_active(), "leaving scope does not change weapon identity");
+        ram.store32(actor + 0xBB0u, 0x1000u);
+        ram.store32(actor + 0x27Cu, 0u);
+        weapon::refresh(ram);
+        check(!weapon::scope_active(), "a sheathed bowgun ignores stale scope flags");
+    }
+    arm(actor, 15u);
+    weapon::refresh(ram);
+    check(!weapon::scope_active(), "Bow aim cannot activate a bowgun scope");
+    equip(ram, 9u, 1u);
+    weapon::refresh(ram);
+    check(!weapon::scope_active(), "the local actor must agree with the equipped bowgun class");
+    arm(actor, 9u);
+    weapon::refresh(ram);
+    check(weapon::scope_active(), "the scope can reopen after a weapon change");
+    ram.store16(actor + 0x60u, 1u);
+    weapon::refresh(ram);
+    check(!weapon::scope_active(), "losing the local hunter clears scope even with a scoped remote actor");
+    arm(actor + 4u, 9u);
+    weapon::refresh(ram);
+    check(!weapon::scope_active(), "a truncated hunter cannot activate scope");
+}
+
+void prepare_actions(BufferRam &ram, unsigned actor, unsigned vt, unsigned table) {
+    constexpr auto manager = 0x09000000u;
     equip(ram, 12u, 1u);
     ram.store32(0x0A05E600u, 0x336F574Du);
     ram.store32(0x0A05E608u, 0x0A05E600u);
@@ -263,13 +311,18 @@ void test_actions() {
     ram.store32(0x0A10A3CCu, 0x8C8214A8u);
     ram.store32(0x0A10790Cu, 0x8C620304u);
     ram.store32(0x088A687Cu, 0x24820F80u);
+    ram.store32(actor + 0xF8Cu, std::bit_cast<std::uint32_t>(2.f));
+    ram.store32(actor + 0xF94u, std::bit_cast<std::uint32_t>(100.f));
+    ram.store32(actor + 0x14A8u, table);
+}
+
+void test_actions() {
+    BufferRam ram(0x08800000u, 0x03800000u);
+    constexpr auto actor = 0x09100000u, vt = 0x09300000u, table = 0x09400000u;
+    prepare_actions(ram, actor, vt, table);
     const auto real = [&](unsigned offset, float value) {
         ram.store32(actor + offset, std::bit_cast<std::uint32_t>(value));
     };
-    real(0xF84u, 0.f);
-    real(0xF8Cu, 2.f);
-    real(0xF94u, 100.f);
-    ram.store32(actor + 0x14A8u, table);
     const auto row = [&](unsigned index, unsigned request, int first = 0, int last = 0, int buffer = 0) {
         const auto address = table + index * 22u;
         ram.store16(address, 4u);
@@ -293,6 +346,22 @@ void test_actions() {
     row(1, 2);
     row(2, 1);
     check(weapon::read_actions(ram) == A{true, true, true, false, false}, "idle routes omit side fades");
+    ram.store32(actor + 0x220u, 0x1008u);
+    check(weapon::read_actions(ram) == A{}, "the movement flag alone cannot reopen stale routes");
+    ram.store8(actor + 0x18Cu, 1u);
+    weapon::refresh(ram);
+    check(weapon::current_actions() == A{true, true, true, false, false},
+        "running with a drawn Long Sword preserves strike, thrust and backward fade");
+    ram.store8(actor + 0x1475u, 1u);
+    check(weapon::read_actions(ram) == A{}, "running still respects a suspended transition table");
+    ram.store8(actor + 0x1475u, 0u);
+    ram.store8(actor + 0x18Du, 1u);
+    check(weapon::read_actions(ram) == A{}, "another movement subaction cannot reuse the idle routes");
+    ram.store8(actor + 0x18Du, 0u);
+    ram.store32(actor + 0x220u, 8u);
+    check(weapon::read_actions(ram) == A{}, "the action pair alone cannot reopen stale routes");
+    ram.store8(actor + 0x18Cu, 0u);
+    ram.store32(actor + 0x220u, 0u);
     row(3, 17, 40, 70, 10);
     row(4, 18, 40, 70, 10);
     real(0xF84u, 27.f);
@@ -398,6 +467,233 @@ void test_actions() {
     check(!weapon::current_actions(), "unload removes the cached action snapshot");
 }
 
+void test_horn_notes() {
+    using enum weapon::HornNote;
+    using Notes = weapon::HornNotes;
+    BufferRam ram(0x08800000u, 0x03800000u);
+    constexpr auto actor = 0x09100000u, at = 0x089E8398u;
+    prepare_actions(ram, actor, 0x09300000u, 0x09400000u);
+    equip(ram, 17u, 5u);
+    ram.store8(actor + 0x62u, 12u);
+    ram.store8(actor + 0x489u, 17u);
+    ram.store16(actor + 0x48Au, 5u);
+    const auto read_set = [&](unsigned set, unsigned first, unsigned second, unsigned third) {
+        ram.store8(actor + 0x5BBu, static_cast<std::uint8_t>(set));
+        ram.store8(at + set * 3u, static_cast<std::uint8_t>(first));
+        ram.store8(at + set * 3u + 1u, static_cast<std::uint8_t>(second));
+        ram.store8(at + set * 3u + 2u, static_cast<std::uint8_t>(third));
+        weapon::refresh(ram);
+        return weapon::current_horn_notes();
+    };
+    check(read_set(0, 1, 4, 3) == Notes{White, Blue, Red}, "zero is a valid horn set");
+    check(read_set(49, 2, 8, 7) == Notes{Purple, Orange, Cyan}, "the last note set retains native slot order");
+    check(read_set(5, 2, 6, 5) == Notes{Purple, Yellow, Green}, "changing a set updates the cached notes");
+    check(!read_set(50, 1, 3, 5) && !read_set(255, 1, 3, 5), "unmapped horn sets do not read adjacent tables");
+    check(!read_set(4, 0, 3, 7) && !read_set(4, 3, 4, 7) && !read_set(4, 1, 2, 5) && !read_set(4, 1, 9, 5) &&
+            !read_set(4, 2, 7, 0) && !read_set(4, 2, 7, 9) && !read_set(4, 1, 3, 3),
+        "invalid or repeated note IDs clear the palette");
+    ram.store16(actor + 0x48Au, 6u);
+    check(!read_set(0, 1, 4, 3), "an old actor record cannot supply the new horn's colors");
+    ram.store16(actor + 0x48Au, 5u);
+    ram.store8(actor + 0x62u, 7u);
+    check(!read_set(0, 1, 4, 3), "an unrelated actor class cannot supply notes");
+    ram.store8(actor + 0x62u, 12u);
+    ram.store32(actor + 0x27Cu, 1u);
+    check(!read_set(0, 1, 4, 3), "sheathing clears the horn palette");
+    ram.store32(actor + 0x27Cu, 9u);
+    check(read_set(0, 1, 3, 4) == Notes{White, Red, Blue}, "swapping note order is reflected on the next flip");
+    equip(ram, 5u, 5u);
+    weapon::refresh(ram);
+    check(!weapon::current_horn_notes(), "other weapons never inherit a horn palette");
+}
+
+void test_combo_window() {
+    using enum weapon::Type;
+    using Window = weapon::ComboWindow;
+    BufferRam ram(0x08800000u, 0x03800000u);
+    constexpr auto actor = 0x09100000u, vt = 0x09300000u, table = 0x09400000u;
+    prepare_actions(ram, actor, vt, table);
+    const auto arm = [&](weapon::Type type) {
+        const auto kind = static_cast<std::uint8_t>(type);
+        equip(ram, kind, 1u);
+        ram.store8(actor + 0x62u, static_cast<std::uint8_t>(kind - 5u));
+    };
+    const auto row = [&](unsigned index, unsigned request, unsigned selector = 25u, unsigned condition = 0u) {
+        const auto at = table + 22u * index;
+        ram.store16(at, 4u);
+        ram.store16(at + 6u, static_cast<std::uint16_t>(selector));
+        ram.store16(at + 8u, static_cast<std::uint16_t>(request));
+        ram.store16(at + 12u, (selector & 0x3FFFu) == 26u ? 0x400u : 0u);
+        ram.store16(at + 14u, static_cast<std::uint16_t>(condition));
+        ram.store16(at + 22u, 0xFFu);
+    };
+    const auto poll = [&] {
+        weapon::refresh(ram);
+        return weapon::current_combo_window();
+    };
+    const auto bit = [](unsigned n) { return std::uint64_t{1} << n; };
+    for (auto type : {GreatSword, SwordAndShield, Hammer, Lance, HeavyBowgun, LightBowgun, SwitchAxe, Gunlance,
+             DualBlades, HuntingHorn}) {
+        arm(type);
+        const auto idle = type == LightBowgun || type == HeavyBowgun ? 6u : type == HuntingHorn ? 1u : 0u;
+        row(0, idle);
+        check(poll() == Window{bit(idle), 0u}, "ready requests are specific to the equipped weapon");
+        check(!weapon::current_actions(), "generic requests are separate from Long Sword");
+    }
+    arm(HuntingHorn);
+    row(0, 0, 29u);
+    check(poll() == Window{0u, bit(0)}, "Hunting Horn can start its first note with directional input");
+    row(1, 1);
+    check(poll() == Window{bit(1), bit(0)}, "the stationary note remains open alongside the moving note");
+    for (auto type : {LongSword, Bow}) {
+        arm(type);
+        check(!poll(), "the two established layouts bypass generic combo gating");
+    }
+    arm(GreatSword);
+    row(0, 0);
+    row(1, 8, 26);
+    row(2, 9, 29);
+    row(3, 8);
+    ram.store32(actor + 0x220u, 0x1008u);
+    check(!poll(), "movement flag alone cannot validate a stale table");
+    ram.store8(actor + 0x18Cu, 1u);
+    const Window moving{bit(0) | bit(8), bit(9)};
+    check(poll() == moving, "unconditional routes win over duplicate directional routes during movement");
+    // Change only the first request. Rebuilding row zero would insert
+    // a terminator before the other three continuations.
+    ram.store16(table + 8u, 1u);
+    check(weapon::current_combo_window() == moving, "input reads the cached flip without rereading the table");
+    check(!poll(), "a previous continuation list cannot suppress ordinary movement input");
+    ram.store32(actor + 0x220u, 9u);
+    check(poll() == Window{bit(1) | bit(8), bit(9)}, "attacking can expose continuation-only commands");
+    row(0, 8, 26);
+    ram.store16(table + 16u, 8u);
+    ram.store16(table + 18u, 12u);
+    ram.store16(table + 20u, 5u);
+    check(poll() == Window{}, "a validated attack has no continuation before its input buffer");
+    ram.store32(actor + 0xF84u, std::bit_cast<std::uint32_t>(1.f));
+    check(poll() == Window{0u, bit(8)}, "next pad sample at the inclusive start still requires direction");
+    ram.store32(actor + 0xF84u, std::bit_cast<std::uint32_t>(10.f));
+    check(poll() == Window{0u, bit(8)}, "last pad sample is inclusive");
+    ram.store32(actor + 0xF84u, std::bit_cast<std::uint32_t>(11.f));
+    check(poll() == Window{}, "the continuation closes on the next sample");
+    ram.store16(table + 16u, 999u);
+    check(!poll(), "unknown timing cannot close a valid gesture");
+    for (auto offset : {16u, 18u, 20u}) ram.store16(table + offset, 0u);
+
+    arm(DualBlades);
+    row(0, 7, 0x8019, 62);
+    row(1, 0, 0x8019, 63);
+    check(poll() == Window{}, "neither Dual Blades mode is active");
+    ram.store32(actor + 0x27Cu, 0x18u);
+    check(poll() == Window{bit(7), 0u}, "Demon mode opens only its request");
+    ram.store32(actor + 0x27Cu, 0x208u);
+    check(poll() == Window{bit(0), 0u}, "Archdemon mode opens the other request");
+    arm(SwitchAxe);
+    row(0, 32, 0x8019, 45);
+    row(1, 0, 0x8019, 53);
+    check(poll() == Window{bit(0), 0u}, "empty Switch Gauge excludes the powered route");
+    ram.store16(actor + 0x153Cu, 41u);
+    check(poll() == Window{bit(0) | bit(32), 0u}, "request 32 survives the low-gauge overlap");
+    ram.store16(actor + 0x153Cu, 42u);
+    check(poll() == Window{bit(32), 0u}, "the low-gauge route closes at the threshold");
+    arm(HuntingHorn);
+    row(0, 8, 0x801A, 64);
+    check(poll() == Window{0u, bit(8)}, "a recital still needs its note check");
+    arm(Gunlance);
+    row(0, 2, 0x8019, 58);
+    check(poll() == Window{0u, bit(2)}, "shell checks remain conditional");
+    check(!weapon::gunlance_guard_ready(), "a shell is not a guard reload");
+    row(0, 12, 0x8019, 16);
+    ram.store16(table + 2u, 22u);
+    ram.store16(table + 16u, 10u);
+    check(poll() == Window{0u, bit(12)} && !weapon::gunlance_guard_ready(),
+        "request 12 on a timed follow-up is not a guard stance");
+    ram.store16(table + 2u, 21u);
+    row(1, 7);
+    row(2, 17);
+    poll();
+    check(!weapon::gunlance_guard_ready(), "a timed request cannot identify either guard table");
+    ram.store16(table + 16u, 0u);
+    row(1, 7);
+    poll();
+    check(!weapon::gunlance_guard_ready(), "a partial set of guard routes is inconclusive");
+    row(2, 17);
+    poll();
+    check(weapon::gunlance_guard_ready(), "the full reload and both guard attacks identify Gunlance guard");
+    ram.store16(table + 2u, 22u);
+    check(weapon::gunlance_guard_ready(), "the guard signal is cached between flips");
+    poll();
+    check(!weapon::gunlance_guard_ready(), "a different action with the same button cannot trigger full reload");
+    ram.store16(table + 2u, 21u);
+    ram.store32(actor + 0x220u, 8u);
+    check(!poll() && weapon::gunlance_guard_ready(), "guard does not require an attack or an idle combo window");
+    ram.store8(actor + 0x1475u, 1u);
+    poll();
+    check(!weapon::gunlance_guard_ready(), "a suspended guard table cannot trigger reload");
+    ram.store8(actor + 0x1475u, 0u);
+    row(3, 17, 27);
+    poll();
+    check(!weapon::gunlance_guard_ready(), "unknown rows invalidate the whole guard snapshot");
+    row(2, 17);
+    poll();
+    check(weapon::gunlance_guard_ready(), "valid guard state recovers after unavailable data");
+    BufferRam empty(0u, 0u);
+    weapon::refresh(empty);
+    check(!weapon::gunlance_guard_ready(), "unloading clears the guard snapshot");
+    poll();
+    check(weapon::gunlance_guard_ready(), "reloading restores the guard snapshot");
+    ram.store32(actor + 0x220u, 9u);
+    arm(HeavyBowgun);
+    row(0, 4, 0x8019, 14);
+    ram.store16(table, 0x84u);
+    check(poll() == Window{0u, bit(4)}, "an alternate ammunition route remains conditional");
+    check(!weapon::gunlance_guard_ready(), "weapon changes clear the guard snapshot");
+    arm(Lance);
+    check(!poll(), "a stale bowgun table cannot supply Lance continuations");
+    row(0, 0);
+    row(1, 2, 0x8019, 62);
+    check(!poll(), "foreign conditions invalidate even a partially understood list");
+    row(0, 0, 22);
+    check(!poll(), "utility-only lists cannot close all attacks");
+    row(0, 0, 27);
+    check(!poll(), "unverified input predicates keep manual control available");
+    row(0, 64);
+    check(!poll(), "out-of-range requests never shift past the mask");
+    for (unsigned i = 0; i < 48u; ++i) row(i, 0);
+    check(!poll(), "a missing terminator cannot yield partial results");
+    row(0, 0);
+    ram.store32(actor + 0x14A8u, 0x0BFFFFFEu);
+    check(!poll(), "a truncated record is unknown");
+    ram.store32(actor + 0x14A8u, table);
+    ram.store8(actor + 0x1475u, 1u);
+    check(!poll(), "suspended tables cannot supply stale routes");
+    ram.store8(actor + 0x1475u, 0u);
+    ram.store8(actor + 0x489u, 8u);
+    ram.store16(actor + 0x48Au, 2u);
+    check(!poll(), "even same-class stale equipment IDs are rejected");
+    ram.store16(actor + 0x48Au, 1u);
+    check(poll() == Window{bit(0), 0u}, "matching equipment restores the current window");
+    ram.store32(actor + 0x27Cu, 0u);
+    check(!poll(), "sheathing clears the cached window");
+    ram.store32(actor + 0x27Cu, 8u);
+    ram.store32(actor + 0xF8Cu, std::bit_cast<std::uint32_t>(-1.f));
+    check(!poll(), "unusable animations cannot suppress a gesture");
+    ram.store32(actor + 0xF8Cu, 0u);
+    ram.store32(0x09FF53B0u, 0u);
+    check(!poll(), "unknown quest UI state disables timing hints");
+    ram.store32(0x09FF53B0u, 0x09500000u);
+    ram.store8(actor + 0x62u, 0u);
+    check(!poll(), "actor class must follow equipment changes");
+    ram.store8(actor + 0x62u, 3u);
+    ram.store32(0x0A10790Cu, 0u);
+    check(!poll(), "an unknown dispatcher signature cannot certify a route");
+    ram.store32(0x0A10790Cu, 0x8C620304u);
+    check(poll().has_value(), "valid quest state restores timing hints");
+    ram.store32(0x0A05E600u, 0u);
+    check(!poll(), "unloading the quest discards the timing snapshot");
+}
+
 } // namespace
 
 int main() {
@@ -406,7 +702,10 @@ int main() {
     test_polling();
     test_read_only();
     test_posture();
+    test_scope();
     test_actions();
+    test_horn_notes();
+    test_combo_window();
     if (failures != 0)
         std::cerr << failures << " weapon state failures\n";
     else

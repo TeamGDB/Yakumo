@@ -1,6 +1,7 @@
 #include "game/control_context.hpp"
 #include "game/guest_ram.hpp"
 #include <iostream>
+#include <iterator>
 #include <string_view>
 using namespace mhp3rd::game;
 using namespace mhp3rd::game::control_context;
@@ -18,6 +19,115 @@ void task(BufferRam &ram, std::string_view name, std::uint32_t at = 0x0A05E600u)
     for (unsigned i = 0; i < 32 && ram.contains(at + 32 + i, 1u); ++i)
         ram.store8(at + 32 + i, i < name.size() ? name[i] : 0);
 }
+void walking_actions(BufferRam &ram) {
+    constexpr auto state = 0x0A25DD2Cu, character = 0x09000000u, actors = 0x09002000u, actor = 0x09004000u;
+    constexpr auto target = 0x09006000u, npc = 0x09008000u, rooms = 0x0A18411Cu;
+    using H = HubPrompt;
+    ram.store32(0x08AB3640u, character);
+    ram.store32(0x09FBE794u, actors);
+    ram.store8(character + 0x26u, 5);
+    ram.store32(actors + 8u + 5u * 4u, actor);
+    ram.store32(actor, 0x0896FBC8u);
+    ram.store16(actor + 0x60u, 5);
+    ram.store32(actor + 4u, 1);
+    ram.store8(actor + 0x1422u, 1);
+    check(read(ram).hub == HubActions{}, "a valid walking scene can have no actions");
+    ram.store16(actor + 0x1452u, 1);
+    check(!read(ram).hub, "an incomplete contact list keeps generic controls");
+    ram.store32(actor + 0x17Cu, npc);
+    check(read(ram).hub == HubActions{H::None, true}, "NPC without a text prompt");
+    ram.store32(actor + 0x518u, target);
+    constexpr H objects[] = {H::Training, H::Save, H::ItemBox, H::ItemBox, H::QuestBoard, H::Bookshelf,
+        H::CompanionBoard, H::CompanionBoard, H::None, H::HotSpring, H::None, H::Change};
+    for (unsigned i = 0; i < std::size(objects); ++i) {
+        ram.store16(target + 2u, static_cast<std::uint16_t>(i + 3));
+        if (objects[i] == H::None)
+            check(!read(ram).hub, "unknown interactions keep generic buttons");
+        else
+            check(read(ram).hub == HubActions{objects[i], true}, "talk remains independent of object actions");
+    }
+    ram.store16(target + 2u, 16);
+    check(read(ram).hub == HubActions{H::HotSpring, true}, "a nearby contact can be addressed before soaking");
+    ram.store8(npc + 0x3A2u, 1);
+    check(read(ram).hub == HubActions{H::HotSpring}, "an unavailable contact does not block soaking");
+    ram.store32(actor + 0x17Cu, 0);
+    ram.store16(actor + 0x1452u, 0);
+    check(read(ram).hub == HubActions{H::HotSpring}, "standing alone in the water offers only soaking");
+    ram.store8(actor + 0x18Cu, 14);
+    ram.store8(actor + 0x18Du, 20);
+    ram.store16(actor + 0x1452u, 1);
+    check(read(ram).hub == HubActions{}, "sitting down suppresses generic buttons even while contacts change");
+    ram.store8(actor + 0x18Du, 21);
+    ram.store32(actor + 0x518u, 0);
+    check(read(ram).hub == HubActions{H::Soaking}, "seated actions need no standing target");
+    ram.store32(actor + 0x518u, target);
+    ram.store32(actor + 0x17Cu, npc);
+    ram.store8(npc + 0x3A2u, 0);
+    check(read(ram).hub == HubActions{H::Soaking}, "seated actions override stale contacts and prompts");
+    ram.store8(actor + 0x18Du, 22);
+    check(read(ram).hub == HubActions{H::None, true}, "other action phases do not offer soaking or standing up");
+    ram.store8(actor + 0x18Cu, 0);
+    ram.store8(actor + 0x18Du, 21);
+    check(read(ram).hub == HubActions{H::HotSpring, true}, "walking ignores a stale seated phase");
+    ram.store8(actor + 0x18Du, 0);
+    ram.store8(npc + 0x3A2u, 1);
+    ram.store16(target + 2u, 1);
+    for (auto index : {0u, 4u}) {
+        const auto room = rooms + index * 20u;
+        ram.store16(target + 0x16u, static_cast<std::uint16_t>(index));
+        ram.store16(room, 1);
+        ram.store8(room + 2u, 3);
+        ram.store8(room + 3u, 255);
+        ram.store16(character + 0x984u, 0);
+        check(read(ram).hub == HubActions{H::HallOffline}, "no online invitation before unlock");
+        ram.store16(character + 0x984u, 1);
+        check(read(ram).hub == HubActions{H::Hall}, "home and village doors share both choices");
+        ram.store32(state, 25u);
+        check(read(ram) == Context{Scene::Hub, true}, "open interfaces ignore stale travel choices");
+        ram.store32(state, 0);
+    }
+    ram.store16(target + 0x16u, 12);
+    check(!read(ram).hub, "out-of-range travel row");
+    ram.store16(target + 0x16u, 3);
+    const auto door = rooms + 3u * 20u;
+    ram.store16(door, 3);
+    check(read(ram).hub == HubActions{}, "locked house");
+    ram.store16(character + 0x984u, 0x80);
+    ram.store8(door + 3u, 255);
+    check(read(ram).hub == HubActions{H::Home}, "enter the house");
+    ram.store16(door, 2);
+    check(read(ram).hub == HubActions{}, "locked farm");
+    ram.store16(character + 0x98Eu, 0x800);
+    check(read(ram).hub == HubActions{H::Farm}, "visit the farm");
+    ram.store16(door, 0);
+    ram.store8(door + 3u, 0);
+    check(read(ram).hub == HubActions{H::Door, false, true}, "home exit offers a destination");
+    ram.store8(actor + 0x1469u, 1);
+    check(read(ram).hub == HubActions{H::Door}, "destination can be suppressed");
+    ram.store16(target + 2u, 2);
+    check(!read(ram).hub, "missing session data");
+    ram.store32(0x09FC8BE8u, 0x08810000u);
+    check(read(ram).hub == HubActions{}, "village exit without a quest");
+    ram.store8(state + 0x14Du, 1);
+    check(read(ram).hub == HubActions{H::Departure}, "village exit with an accepted quest");
+    ram.store8(0x08810000u + 0x014FA824u, 1);
+    check(!read(ram).hub, "missing party data");
+    ram.store32(0x08ABAE00u, 0x0900A000u);
+    for (std::uint8_t phase = 2; phase <= 6; ++phase) {
+        ram.store8(0x0900A000u + 0x1BCDu, phase);
+        check(read(ram).hub == HubActions{phase >= 3 && phase <= 5 ? H::Departure : H::None},
+            "party phase determines online departure");
+    }
+    ram.store32(actor + 0x518u, 0x0BFFFFFCu);
+    check(!read(ram).hub, "truncated object descriptor");
+    ram.store32(actor + 0x17Cu, 1);
+    check(!read(ram).hub, "unaligned NPC");
+    ram.store8(actor + 0x18Cu, 2);
+    check(!read(ram).hub, "unrecognized actor state");
+    ram.store8(character + 0x26u, 6);
+    check(!read(ram).hub, "invalid actor slot");
+    ram.store32(0x08AB3640u, 0);
+}
 }
 int main() {
     BufferRam ram(0x08800000u, 0x03800000u);
@@ -26,6 +136,7 @@ int main() {
     check(read(ram) == Context{Scene::Hub, true}, "missing lobby state is not free movement");
     ram.store32(0x0A25DD28u, 0x0A25DD2Cu);
     check(read(ram) == Context{Scene::Hub, false}, "lobby walking");
+    walking_actions(ram);
     for (auto state : {12u, 25u, 2u, 11u, 30u}) {
         ram.store32(0x0A25DD2Cu, state);
         check(read(ram).interface_open, "lobby menu, NPC, chest, Smithy and departure");

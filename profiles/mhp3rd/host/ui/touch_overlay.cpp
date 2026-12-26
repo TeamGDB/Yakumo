@@ -16,8 +16,10 @@ ImU32 colour(int r, int g, int b, float alpha) {
     return IM_COL32(r, g, b, static_cast<int>(std::clamp(alpha, 0.0f, 1.0f) * 255.0f));
 }
 
+} // namespace
+
 // The PSP's symbols drawn as shapes, so no font has to carry them.
-void draw_symbol(ImDrawList *list, Control control, ImVec2 c, float r, ImU32 ink, float thickness) {
+void draw_psp_symbol(ImDrawList *list, input::touch::Control control, ImVec2 c, float r, ImU32 ink, float thickness) {
     const float s = r * 0.42f;
     switch (control) {
     case Control::Triangle:
@@ -43,6 +45,7 @@ void draw_symbol(ImDrawList *list, Control control, ImVec2 c, float r, ImU32 ink
     }
 }
 
+namespace {
 const char *label(Control control) {
     switch (control) {
     case Control::L:
@@ -346,7 +349,7 @@ void draw_touch_controls(const input::touch::Controls &controls, float opacity) 
             const ImVec2 extent = font->CalcTextSizeA(size, 1e9f, 0.0f, text);
             list->AddText(font, size, {c.x - extent.x * 0.5f, c.y - extent.y * 0.5f}, ink, text);
         } else {
-            draw_symbol(list, control, c, circle.radius, ink, thickness * 1.3f);
+            draw_psp_symbol(list, control, c, circle.radius, ink, thickness * 1.3f);
         }
         if (control == Control::DpadToggle && !layout.dpad_shown)
             list->AddLine({c.x - circle.radius * 0.65f, c.y + circle.radius * 0.65f},

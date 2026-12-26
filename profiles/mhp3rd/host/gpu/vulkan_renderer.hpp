@@ -36,6 +36,8 @@ struct PadState {
     // The host's fast-forward bind (kernel/fast_forward.hpp), never shown to
     // the game.
     bool fast_forward{};
+    // Host-only side selection for the matching Adaptive Circle sample.
+    bool dual_blades_left{};
 };
 
 // The mouse the input script's events come from. With scripted input on,

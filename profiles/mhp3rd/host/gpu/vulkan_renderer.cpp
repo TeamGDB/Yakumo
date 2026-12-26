@@ -1119,16 +1119,23 @@ struct VulkanRenderer::Impl {
             const char *value = std::getenv("MHP3RD_ADAPTIVE_CONTEXT");
             return !value || std::string_view(value) != "0";
         }();
-        const auto next_mode = adaptive_interface_forced         ? AdaptiveMode::Interface
-            : !automatic_context                                 ? AdaptiveMode::Quest
-            : context.interface_open                             ? AdaptiveMode::Interface
-            : context.scene == game::control_context::Scene::Hub ? AdaptiveMode::Hub
-                                                                 : AdaptiveMode::Quest;
+        static const bool hub_prompts = [] {
+            const char *value = std::getenv("MHP3RD_ADAPTIVE_HUB_PROMPTS");
+            return !value || std::string_view(value) != "0";
+        }();
+        const auto hub = adaptive && hub_prompts ? context.hub : std::nullopt;
+        const auto next_mode = adaptive_interface_forced             ? AdaptiveMode::Interface
+            : !automatic_context                                     ? AdaptiveMode::Quest
+            : context.interface_open                                 ? AdaptiveMode::Interface
+            : hub && hub->prompt == input::touch::HubPrompt::Soaking ? AdaptiveMode::Gestures
+            : context.scene == game::control_context::Scene::Hub     ? AdaptiveMode::Hub
+                                                                     : AdaptiveMode::Quest;
         if (adaptive_touch.mode() != next_mode) {
             adaptive_touch.set_mode(next_mode);
             touch_resolver.reset();
             lock_on_touch_tap = {};
         }
+        adaptive_touch.set_hub_actions(hub);
         static const bool automatic_posture = [] {
             const char *value = std::getenv("MHP3RD_ADAPTIVE_POSTURE");
             return !value || std::string_view(value) != "0";
@@ -1254,6 +1261,9 @@ struct VulkanRenderer::Impl {
         const auto area = input::touch::safe_area(static_cast<float>(width), static_cast<float>(height), touch_insets);
         action_touch.set_layout(player.touch_action, area, size);
         adaptive_touch.set_layout(settings::adaptive_layout(player, adaptive_touch.mode()), area, size);
+        adaptive_touch.set_bowgun_scope(adaptive && next_mode == AdaptiveMode::Quest && game::weapon::scope_active());
+        if (adaptive && combo_hints && next_mode == AdaptiveMode::Quest)
+            adaptive_touch.set_combo_window(game::weapon::current_combo_window());
         std::optional<input::touch::Area> items;
         if (adaptive_touch.mode() == AdaptiveMode::Quest && hud::available() && hud::quest_visible() &&
             !hud::active() && swapchain_extent.width && swapchain_extent.height) {
@@ -6567,10 +6577,18 @@ void VulkanRenderer::Impl::sample_pad(bool focused) {
     // So do the on-screen controls.
     if (impl_->touch_visible) {
         const bool action = Impl::action_layout();
-        pad.buttons |= Impl::adaptive_layout() ? impl_->adaptive_touch.buttons(SDL_GetTicks())
-            : action                           ? impl_->action_touch.buttons(SDL_GetTicks())
-                                               : impl_->touch.buttons();
-        const input::touch::Point stick = Impl::adaptive_layout() ? impl_->adaptive_touch.stick(SDL_GetTicks())
+        const auto now = SDL_GetTicks();
+        if (Impl::adaptive_layout()) {
+            const auto &adaptive = impl_->adaptive_touch;
+            const auto buttons = adaptive.buttons(now);
+            pad.buttons |= buttons;
+            pad.dual_blades_left = (buttons & 0x3000u) == 0x2000u &&
+                adaptive.attack_profile() == input::touch::AttackProfile::DualBlades &&
+                adaptive.attack_direction(now) == input::touch::AttackDirection::Left;
+        } else {
+            pad.buttons |= action ? impl_->action_touch.buttons(now) : impl_->touch.buttons();
+        }
+        const input::touch::Point stick = Impl::adaptive_layout() ? impl_->adaptive_touch.stick(now)
             : action                                              ? impl_->action_touch.stick()
                                                                   : impl_->touch.stick();
         analog_x += static_cast<int>(std::lround(stick.x * 127.0f));
@@ -6584,7 +6602,9 @@ void VulkanRenderer::Impl::sample_pad(bool focused) {
     if (impl_->touch_visible && Impl::adaptive_layout())
         pad.buttons |= impl_->adaptive_touch.sample_item_buttons(advance);
 
-    const auto bow_fire = Impl::adaptive_layout() ? impl_->adaptive_touch.sample_fire_buttons(advance) : 0u;
+    const auto bow_fire = Impl::adaptive_layout()
+        ? impl_->adaptive_touch.sample_fire_buttons(advance, game::weapon::gunlance_guard_ready())
+        : 0u;
     pad.buttons |= bow_fire;
     pad.analog_x = static_cast<std::uint8_t>(std::clamp(0x80 + analog_x, 0, 255));
     pad.analog_y = static_cast<std::uint8_t>(std::clamp(0x80 + analog_y, 0, 255));
@@ -6607,6 +6627,7 @@ void VulkanRenderer::Impl::sample_pad(bool focused) {
     }
     impl_->suppressed_buttons &= pad.buttons;
     pad.buttons &= ~impl_->suppressed_buttons;
+    if ((pad.buttons & 0x3000u) != 0x2000u) pad.dual_blades_left = false;
     // Resume filtering must not turn an already observed charge into a bare release.
     if (bow_fire == 0x5200u) pad.buttons |= bow_fire;
     if (pad_tuning().trace &&
