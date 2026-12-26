@@ -857,16 +857,17 @@ void AdaptiveControls::finger_move(std::uint64_t id, Point at, std::uint64_t ms)
     case Role::Items: {
         // A contact owns one selection, regardless of length or later reversal.
         // The finger must lift before another swipe can be recognized.
-        if (f->swiped) break;
+        if (f->swiped || !f->over) break;
         const float x = at.x - f->start.x, y = at.y - f->start.y;
         const float threshold = std::max(6.0f, area_.height * .045f);
         if (std::abs(x) >= threshold && std::abs(x) > std::abs(y) * 1.2f) {
             const auto request = f->role == Role::Ammo ? (x > 0 ? 0x4100u : 0x1100u) : (x > 0 ? 0x2100u : 0x8100u);
             if (queue_item(static_cast<std::uint16_t>(request))) ++haptics_;
             f->swiped = true;
-        } else if (!f->swiped && std::abs(y) >= threshold) {
+        } else if (std::abs(y) >= threshold) {
             if (f->role == Role::Ammo) {
-                f->swiped = true;
+                // Cancel the press until lift. Only a selection swipe keeps L held.
+                f->over = false;
                 break;
             }
             const bool camera_taken = has_camera_owner();
@@ -977,7 +978,7 @@ void AdaptiveControls::finger_up(std::uint64_t id, std::uint64_t ms, bool cancel
         if (canceled)
             clear_items();
         else if (f->role == Role::Ammo) {
-            if (!f->swiped && ms - f->started <= 350u && profile_ == AttackProfile::Bow)
+            if (f->over && !f->swiped && ms - f->started <= 350u && profile_ == AttackProfile::Bow)
                 static_cast<void>(queue_item(0x3000u)); // native attach/remove coating, never during charge
         } else if (!f->swiped && ms - f->started <= 350u) {
             const bool drawn_items = mode_ == AdaptiveMode::Quest && profile_ == AttackProfile::SwordAndShield &&
