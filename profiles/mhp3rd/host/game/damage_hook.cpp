@@ -48,6 +48,17 @@ void observe_damage_registration(
     history.clear();
 }
 void damage_frame(psprecomp::Runtime &runtime) {
+    if (owner != &runtime || !original) return;
+    // Overlay installs report a fresh original through the registration scope.
+    // An unmatched image can retain the signature without registering any code.
+    if (!runtime.has_function(kApplyDamage)) {
+        owner = nullptr;
+        original = nullptr;
+        original_name.clear();
+        installed = false;
+        history.clear();
+        return;
+    }
     const auto context = control_context::current();
     const bool desired = settings::current().damage_numbers && context.scene == control_context::Scene::Quest &&
         !context.interface_open && damage_code_supported(GuestRam(runtime.memory()));
@@ -55,10 +66,6 @@ void damage_frame(psprecomp::Runtime &runtime) {
         history.clear();
     else
         history.expire(damage_clock_us());
-    if (owner != &runtime || !original || !damage_code_supported(GuestRam(runtime.memory()))) {
-        installed = false;
-        return;
-    }
     if (desired && !installed) {
         runtime.register_function(kApplyDamage, &apply_damage, "host local damage observer");
         installed = true;

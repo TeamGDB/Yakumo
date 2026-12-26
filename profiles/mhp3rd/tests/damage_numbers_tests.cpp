@@ -9,6 +9,8 @@
 #include "game/guest_ram.hpp"
 #include "game/control_context.hpp"
 #include "settings/settings.hpp"
+#include "overlays.hpp"
+#include "psprecomp/interpreter.hpp"
 #include "psprecomp/runtime.hpp"
 #include <array>
 #include <bit>
@@ -207,11 +209,95 @@ void test_wrapper() {
     combat::damage_frame(runtime);
     settings = saved;
 }
+void test_overlay_lifetime() {
+    constexpr auto entry = combat::kApplyDamage;
+    psprecomp::Runtime runtime(64u * 1024u * 1024u);
+    GuestRam ram(runtime.memory());
+    setup(ram);
+    control_context::refresh(ram);
+    auto &enabled = mhp3rd::settings::current().damage_numbers;
+    const bool saved = enabled;
+    const auto install = [&](psprecomp::RegisteredFunction function) {
+        psprecomp::FunctionRegistrationScope observe(runtime, &mhp3rd::observe_overlay_registration);
+        runtime.register_function(entry, function, "recomp_unit_fixture");
+    };
+    auto &ctx = runtime.cpu();
+    ctx.gpr[4] = target;
+    ctx.gpr[5] = 4u;
+    ctx.gpr[18] = collision;
+    ctx.gpr[20] = hunter;
+    ctx.gpr[31] = combat::kDamageReturn;
+    enabled = true;
+    install(&original);
+    combat::damage_frame(runtime);
+    check(runtime.invoke_isolated_aot(entry, ctx) && combat::damage_history().numbers().size() == 1,
+        "first overlay has a live observer");
+    const auto calls = original_calls;
+
+    const auto replacement = [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &cpu) {
+        const auto counter = target + 0x1F4u;
+        rt.memory().store16(counter, static_cast<std::uint16_t>(rt.memory().load16(counter) + 7u));
+        cpu.pc = cpu.gpr[31];
+    };
+    runtime.unregister_functions(entry, entry + 4u);
+    install(replacement);
+    combat::damage_frame(runtime);
+    check(runtime.invoke_isolated_aot(entry, ctx) && combat::damage_history().numbers().size() == 1 &&
+            combat::damage_history().numbers().front().amount == 7 && original_calls == calls,
+        "a fresh registration replaces the wrapped function and its history");
+    enabled = false;
+    combat::damage_frame(runtime);
+    check(runtime.invoke_isolated_aot(entry, ctx) && ram.load16(target + 0x1F4u) == 29u && original_calls == calls,
+        "disabling restores only the replacement");
+
+    runtime.unregister_functions(entry, entry + 4u);
+    enabled = true;
+    combat::damage_frame(runtime);
+    check(!runtime.has_function(entry), "enabling after an unwrapped unload leaves the slot empty");
+    runtime.register_function(entry, replacement, "independent host callback");
+    combat::damage_frame(runtime);
+    check(runtime.invoke_isolated_aot(entry, ctx) && combat::damage_history().numbers().empty(),
+        "an unrelated later registration cannot revive a forgotten observer");
+    install(&original);
+    combat::damage_frame(runtime);
+    check(runtime.invoke_isolated_aot(entry, ctx) && combat::damage_history().numbers().size() == 1,
+        "a new overlay registration enables observation again");
+    const auto before_unload = original_calls;
+
+    // An unmatched overlay can retain all six signature words. Only the
+    // interpreter should execute the new instruction after the prologue.
+    runtime.unregister_functions(entry, entry + 8u);
+    ram.store32(entry + 4u, 0x2402002Au); // addiu v0, zero, 42
+    runtime.register_function(
+        entry + 8u, [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &) { rt.stop("interpreted damage"); },
+        "fixture stop");
+    runtime.register_function(
+        combat::kDamageReturn, [](psprecomp::Runtime &rt, psprecomp::AllegrexContext &) { rt.stop("stale return"); },
+        "unexpected return");
+    check(combat::damage_code_supported(ram), "unmatched image still passes the signature check");
+    combat::damage_frame(runtime);
+    check(!runtime.has_function(entry) && combat::damage_history().numbers().empty(),
+        "unloading a wrapped overlay clears previous hits and leaves the entry vacant");
+    enabled = false;
+    combat::damage_frame(runtime);
+    check(!runtime.has_function(entry), "disabling after unload cannot restore stale code");
+    enabled = true;
+    combat::damage_frame(runtime);
+    check(!runtime.has_function(entry), "re-enabling cannot wrap an unloaded function");
+    const bool interpreter = psprecomp::interpreter_fallback_enabled();
+    psprecomp::set_interpreter_fallback_enabled(true);
+    runtime.run(entry, 4u);
+    psprecomp::set_interpreter_fallback_enabled(interpreter);
+    check(runtime.stop_reason() == "interpreted damage" && ctx.gpr[2] == 42u, "dispatch interprets the replacement");
+    check(original_calls == before_unload, "the unloaded original never runs");
+    enabled = saved;
+}
 }
 int main() {
     test_hits();
     test_history();
     test_projection();
     test_wrapper();
+    test_overlay_lifetime();
     return failures ? 1 : 0;
 }
