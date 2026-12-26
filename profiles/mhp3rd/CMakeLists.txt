@@ -1330,6 +1330,9 @@ if(MHP3RD_RENDERER_TESTS)
             ENVIRONMENT "MHP3RD_GPU_COMPAT=off;MHP3RD_GPU_SELFTEST=fail")
         set_tests_properties(mhp3rd_gpu_compat_notice_silent PROPERTIES
             ENVIRONMENT "MHP3RD_GPU_COMPAT=on;MHP3RD_NO_GPU_COMPAT_NOTICE=1")
+        add_custom_target(mhp3rd_hud_preview_tests DEPENDS mhp3rd_renderer_ui_tests)
+        add_test(NAME mhp3rd_hud_preview_tests COMMAND mhp3rd_renderer_ui_tests --hud-preview)
+        set_tests_properties(mhp3rd_hud_preview_tests PROPERTIES TIMEOUT 90)
         # Run decoded skinned geometry through the optional second-pose fetch.
         add_custom_target(mhp3rd_renderer_gpu_interpolation_tests DEPENDS mhp3rd_renderer_ui_tests)
         add_test(NAME mhp3rd_renderer_gpu_interpolation_tests COMMAND mhp3rd_renderer_ui_tests --primitives)

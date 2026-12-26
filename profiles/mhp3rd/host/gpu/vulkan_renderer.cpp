@@ -2730,6 +2730,11 @@ CameraReading VulkanRenderer::camera() const noexcept {
 std::uint64_t VulkanRenderer::draws_submitted() const noexcept {
     return impl_ ? impl_->draws : 0u;
 }
+VulkanRenderer::ReplayCounts VulkanRenderer::replay_counts() const noexcept {
+    if (!impl_) return {};
+    return {impl_->recording_frame.summaries.size(), impl_->recording_frame.groups.size(),
+        impl_->older_frame.summaries.size(), impl_->newer_frame.summaries.size()};
+}
 
 bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error) {
     Impl &impl = *impl_;
@@ -7281,7 +7286,7 @@ void VulkanRenderer::set_ui_draw_data(ImDrawData *draw_data) {
 void VulkanRenderer::present_ui(bool show_game) {
     Impl &impl = *impl_;
     if (!impl.ready) return;
-    if (!impl.recording) begin_frame();
+    if (!impl.recording) begin_frame(FrameKind::Ui);
     impl.end_pass();
     VkImage source = VK_NULL_HANDLE;
     if (show_game) {
@@ -7292,7 +7297,7 @@ void VulkanRenderer::present_ui(bool show_game) {
     impl.follow_window();
 }
 
-void VulkanRenderer::begin_frame() {
+void VulkanRenderer::begin_frame(FrameKind kind) {
     Impl &impl = *impl_;
     if (!impl.ready || impl.recording) return;
     if (impl.health->compat_wanted.load(std::memory_order_relaxed)) impl.apply_compat_request();
@@ -7347,10 +7352,11 @@ void VulkanRenderer::begin_frame() {
         impl.gpu_timer_open = false;
         impl.begin_gpu_segment(impl.command_buffer);
     }
-    // With frame interpolation each frame writes the next region and is
-    // recorded for drawing again; without it, the first region as before.
-    impl.interpolating = impl.interpolation_wanted();
-    const std::uint32_t region = impl.interpolating ? impl.next_region : impl.slot;
+    // A held HUD preview can reuse the next region between flips. Keep it
+    // out of the recording and leave both frozen frames' geometry intact.
+    impl.interpolating = kind == FrameKind::Game && impl.interpolation_wanted();
+    const bool preserve_pair = kind == FrameKind::Ui && impl.newer_frame.valid;
+    const std::uint32_t region = impl.interpolating || preserve_pair ? impl.next_region : impl.slot;
     // A region another frame in flight, or a present between flips, may
     // still draw from is waited for first (only when interpolation has just
     // been turned on or off, as their regions follow each other otherwise).
