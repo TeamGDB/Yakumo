@@ -347,6 +347,10 @@ With any drawn ranged weapon, swipe the ammunition or coating control left
 for L + Triangle or right for L + Cross. One contact selects one entry.
 The lead-in counts actual game pad reads. Selection cannot interrupt a
 charge or shot. Only Bow uses a tap here to attach or remove a coating.
+A swipe selects only when horizontal travel meets the swipe threshold
+and exceeds 1.2 times the vertical travel. If vertical travel reaches the
+threshold first without a valid swipe, the control cancels the tap without
+holding L or moving the camera. Lift before trying again.
 
 ## Bow aim toggle
 

@@ -1196,6 +1196,45 @@ void ranged_item_ownership() {
         check(read(1100) == shot, "lifting a kept-open swipe restores fire after release");
     }
 }
+void ammo_drags() {
+    using P = AttackProfile;
+    for (auto profile : {P::Bow, P::LightBowgun, P::HeavyBowgun}) {
+        AdaptiveControls c;
+        c.set_layout(default_adaptive_layout(), {0, 0, 1000, 600}, 1);
+        c.set_attack_profile(profile);
+        c.set_weapon_posture(WeaponPosture::Drawn);
+        const auto ammo = c.placed(AdaptiveElement::Alternate).centre;
+        for (Point delta : {Point{0, -60}, Point{0, 60}, Point{60, -60}, Point{-72, 60}}) {
+            c.finger_down(1, ammo, 1000);
+            c.finger_move(1, {ammo.x + delta.x, ammo.y + delta.y}, 1010);
+            for (int read = 0; read < 12; ++read)
+                check(c.sample_item_buttons(true) == 0, "vertical or diagonal ammo drag must stay neutral while held");
+            c.finger_move(1, {ammo.x + 90, ammo.y}, 1020);
+            check(c.sample_item_buttons(true) == 0, "a rejected ammo drag cannot become a swipe before lift");
+            c.finger_up(1, 1030);
+            const auto drag = c.take_camera_drag();
+            check(c.sample_item_buttons(true) == 0 && c.buttons(1030) == 0 && drag.x == 0 && drag.y == 0,
+                "rejected ammo drag cannot apply a coating or move aim");
+        }
+        c.finger_down(1, ammo, 2000);
+        c.finger_move(1, {ammo.x + 73, ammo.y + 60}, 2010);
+        for (int read = 0; read < 10; ++read)
+            check(c.sample_item_buttons(true) == 0x100, "horizontal-dominant ammo swipe prepares L");
+        for (int read = 0; read < 3; ++read)
+            check(c.sample_item_buttons(true) == 0x4100, "horizontal-dominant ammo swipe selects next");
+        check(c.sample_item_buttons(true) == 0x100, "a recognized swipe keeps L held after selection");
+        c.finger_up(1, 2020);
+        check(c.sample_item_buttons(true) == 0, "lifting releases L after selection");
+        c.finger_down(1, ammo, 3000);
+        c.finger_up(1, 3010, true);
+        check(c.sample_item_buttons(true) == 0, "canceling an ammo tap never applies a coating");
+        c.finger_down(1, ammo, 4000);
+        c.finger_move(1, {ammo.x, ammo.y - 26}, 4010);
+        c.finger_up(1, 4020);
+        check(c.sample_item_buttons(true) == (profile == P::Bow ? 0x3000 : 0),
+            "vertical drift below the swipe threshold preserves a Bow tap only");
+    }
+}
 void ranged_controls() {
     using P = AttackProfile;
     using E = AdaptiveElement;
@@ -2486,6 +2525,7 @@ int main() {
     combo_swipe_choices();
     directional_weapon_actions();
     ranged_item_ownership();
+    ammo_drags();
     ranged_controls();
     compact_commands();
     command_commit_contract();
