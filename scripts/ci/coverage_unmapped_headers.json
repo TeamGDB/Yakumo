@@ -4,8 +4,8 @@
     "reason": "AudioSink method declarations have no standalone LLVM line map. Their out-of-line implementations and actual SDL output-gain behavior are covered by renderer/audio regression tests and remain subject to the normal diff gate."
   },
   "profiles/mhp3rd/host/settings/settings.hpp": {
-    "sha256": "e3b6c6678cda35b04a3d8fe59726ed29312d3801abe5df03f8dc01c6c330973f",
-    "reason": "The damage number scale and monster HP opacity changes are aggregate defaults only. Settings and UI tests cover defaults, bounds, round trips, rendering and independence from the HP panel scale."
+    "sha256": "c8319a51399af381a66ce478f5619d6f29c7e81300e5ce5d33fc2fd2566b5974",
+    "reason": "The GPU interpolation and async matching flags, damage number scale and monster HP opacity are aggregate defaults. Settings, renderer and UI tests cover defaults, round trips, bounds, hardware fallbacks and restart notices."
   },
   "profiles/mhp3rd/host/perf/perf_overlay.hpp": {
     "sha256": "48d8fd2b2912a0231e0d8293bf0f9027a091235c0bae95d68845a6d4a058bc79",
@@ -68,8 +68,8 @@
     "reason": "Reviewed documentation-only additions for physical scancodes and owned window lifecycle commands. Parsing, input/release behavior and rejection cases are tested in the out-of-line implementation; no executable header body changed."
   },
   "profiles/mhp3rd/host/gpu/vulkan_renderer.hpp": {
-    "sha256": "c80552f6927049194ac4ea51a1468356f70319251cc485e9856e2be2d00f3e90",
-    "reason": "The new PadState member carries the side of a Dual Blades gesture. It is an aggregate field only. SDL tests cover neutral movement, left and right selection and cancellation."
+    "sha256": "f6bd0c182e4b1beeba42b54f96d2d5490f16fc4cb765c2245edd238e1599a0e9",
+    "reason": "The GPU interpolation and async matching accessors are declarations only. PadState carries the Dual Blades gesture side as an aggregate field. Renderer and SDL tests cover hardware fallbacks, side selection and cancellation."
   },
   "profiles/mhp3rd/host/gpu/texture_pack_import.hpp": {
     "sha256": "238e36ba2e5b2ce197d432c60bf80cde774e28d3f4eb8bcb3eb80412eab41b5a",
