@@ -1,13 +1,13 @@
 # Adaptive weapon icons
 
-Eighteen original MIT-licensed weapon/action glyphs for Great Sword, Sword and
-Shield, Dual Blades, Hammer and Bow. Long Sword and shared controls use the
-[common icon pack](../adaptive-controls/README.md). Optional action variants are
-source assets, not additional permanent touch buttons.
+This pack contains twenty-seven original weapon and action glyphs. The
+[common icon pack](../adaptive-controls/README.md) supplies Long Sword and
+shared controls, including guard and scope. Hunting Horn uses the recital
+glyph, Switch Axe uses morph, and both Bowguns share the ammunition glyph.
+Bow keeps its separate coating and shot icons.
 
-Glyphs use a transparent 64x64 view box, ivory `currentColor` and the shared
-button style. `manifest.json` lists the runtime sources; Hunting Horn, Lance,
-Gunlance, Switch Axe and both Bowgun icon sets are deferred and excluded.
+Each glyph uses a transparent 64x64 view box, ivory `currentColor` and the shared
+button style. `manifest.json` lists the runtime sources.
 
 The offline tool `profiles/mhp3rd/tools/touch_icons.py` converts both manifests
 to bounded ImGui geometry. Run it after source edits, then use `--check` to

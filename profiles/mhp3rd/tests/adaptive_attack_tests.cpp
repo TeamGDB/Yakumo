@@ -294,7 +294,7 @@ void mobile_controls() {
     c.set_attack_profile(AttackProfile::LongSword);
     check(!c.visible(E::Alternate), "Long Sword selector replaces the fallback Circle button");
     c.set_attack_profile(AttackProfile::Off);
-    check(c.visible(E::Alternate), "unsupported weapons retain the Circle button");
+    check(c.visible(E::Alternate), "unknown weapons retain the Circle button");
     c.finger_down(1, c.placed(E::Pause).centre, 7000);
     check(c.take_menu() && !c.take_menu(), "menu press is one-shot");
     c.release_all();
@@ -522,6 +522,122 @@ void context_modes() {
     for (int i = 0; i < 20; ++i) check(c.sample_item_buttons(true) == 0, "context change clears queued item commands");
 }
 
+void hub_actions() {
+    using E = AdaptiveElement;
+    using H = HubPrompt;
+    AdaptiveControls c;
+    auto layout = default_adaptive_layout(AdaptiveMode::Hub);
+    constexpr Area area{0, 0, 1000, 600};
+    c.set_mode(AdaptiveMode::Hub);
+    c.set_layout(layout, area, 1);
+    const auto hand = c.placed(E::Interact).centre;
+    const auto second = c.placed(E::Evade).centre;
+    const auto talk = c.placed(E::Alternate).centre;
+
+    c.set_hub_actions(HubActions{});
+    check(!c.visible(E::Interact) && !c.visible(E::Alternate) && !c.visible(E::Evade),
+        "a known empty village hides all three contextual actions");
+    c.finger_down(1, {150, 500}, 1);
+    c.finger_move(1, {210, 500}, 2);
+    c.set_hub_actions(HubActions{H::ItemBox, true});
+    check(c.visible(E::Interact) && c.visible(E::Alternate) && !c.visible(E::Evade),
+        "a nearby character and item box expose independent choices");
+    c.finger_down(2, talk, 3);
+    c.finger_down(3, hand, 4);
+    check(c.buttons(4) == 0xA000, "talk and item box keep Circle and Square");
+    c.set_hub_actions(HubActions{H::Hall});
+    check(c.buttons(5) == 0 && c.stick(5).x > 0 && !c.visible(E::Alternate) && c.visible(E::Evade),
+        "entering hall range releases the old prompts without interrupting movement");
+    c.finger_up(2, 6);
+    c.finger_up(3, 6);
+
+    c.finger_down(2, hand, 7);
+    c.set_hub_actions(HubActions{H::Hall});
+    check(c.buttons(8) == 0x4000, "an unchanged hall prompt keeps the online Cross press");
+    c.finger_move(2, second, 9);
+    c.finger_down(3, second, 10);
+    check(c.buttons(10) == 0, "sliding off the first choice does not hand ownership to a second finger");
+    c.finger_move(2, hand, 11);
+    check(c.buttons(11) == 0x4000, "returning to the online choice never sends both hall buttons");
+    c.finger_up(2, 12, true);
+    check(c.buttons(12) == 0, "canceling the owner does not activate the ignored finger");
+    c.finger_up(3, 13);
+    c.finger_down(3, second, 14);
+    check(c.buttons(14) == 0x8000, "the hall's second choice sends offline Square");
+    c.set_hub_actions(HubActions{H::HallOffline});
+    c.finger_down(2, hand, 15);
+    check(!c.visible(E::Evade) && c.buttons(15) == 0x8000, "an offline-only hall offers Square on the hand");
+    c.set_hub_actions(HubActions{H::Door, false, true});
+    c.finger_down(4, second, 16);
+    check(c.hub_destination() && c.visible(E::Evade) && c.buttons(16) == 0x1000,
+        "an extra destination borrows the second position for Triangle");
+    c.set_mode(AdaptiveMode::Interface);
+    c.set_hub_actions(HubActions{H::Hall});
+    check(c.buttons(17) == 0 && !c.hub_destination() && c.hub_prompt() == H::None && !c.held(E::Stick),
+        "leaving the hub clears held inputs and ignores further village snapshots");
+
+    c.set_mode(AdaptiveMode::Hub);
+    c.set_hub_actions(HubActions{});
+    c.set_hub_actions(std::nullopt);
+    check(c.visible(E::Interact) && c.visible(E::Alternate) && !c.visible(E::Evade),
+        "unknown context restores the hand and speech buttons");
+    layout.at(E::Evade).shown = true;
+    layout.at(E::Evade).buttons = 0x0001;
+    c.set_layout(layout, area, 1);
+    c.set_hub_actions(HubActions{H::Hall});
+    check(c.hub_prompt() == H::HallOffline, "a custom secondary binding leaves Square available for offline entry");
+    layout.at(E::Interact).buttons = 0x0100;
+    c.set_layout(layout, area, 1);
+    c.finger_down(5, hand, 18);
+    c.finger_down(6, second, 19);
+    c.set_hub_actions(HubActions{H::None, false, true});
+    check(c.hub_prompt() == H::None && !c.hub_destination() && c.visible(E::Interact) && c.visible(E::Evade) &&
+            c.buttons(20) == 0x0101,
+        "manual bindings remain held and visible through prompt changes");
+}
+
+void spring_gestures() {
+    using E = AdaptiveElement;
+    constexpr Area area{0, 0, 1000, 600};
+    AdaptiveControls c;
+    c.set_compact(true);
+    c.set_attack_profile(AttackProfile::Bow);
+    c.set_mode(AdaptiveMode::Hub);
+    c.set_layout(default_adaptive_layout(AdaptiveMode::Hub), area, 1);
+    c.set_hub_actions(HubActions{HubPrompt::HotSpring});
+    check(c.visible(E::Interact) && !c.visible(E::Alternate), "standing alone offers just the spring interaction");
+    c.set_hub_actions(HubActions{HubPrompt::HotSpring, true});
+    check(c.visible(E::Alternate) && c.visible(E::Interact), "a nearby contact can be selected before sitting");
+    c.finger_down(1, c.placed(E::Interact).centre, 1);
+    check(c.buttons(1) == 0x8000, "Square sits down");
+
+    auto layout = default_adaptive_layout(AdaptiveMode::Interface);
+    layout.at(E::Evade).shown = false;
+    layout.at(E::Interact).buttons = 0x0001;
+    layout.at(E::Attack).y = .45f;
+    layout.at(E::DPad).shown = false;
+    c.set_mode(AdaptiveMode::Gestures);
+    c.set_layout(layout, area, 1);
+    check(c.buttons(2) == 0 && !c.visible(E::Special) && !c.visible(E::Stick) && c.visible(E::DPad) &&
+            c.attack_profile() == AttackProfile::Off && c.layout().at(E::Attack).y == .45f,
+        "sitting releases Square and keeps interface positions without movement or attacks");
+    c.finger_up(1, 3);
+    for (auto e : {E::Attack, E::Alternate, E::Evade, E::Interact, E::LeftShoulder}) {
+        c.finger_down(2, c.placed(e).centre, 4);
+        c.set_layout(layout, area, 1);
+        check(c.visible(e) && c.buttons(5) == default_adaptive_layout(AdaptiveMode::Interface).at(e).buttons,
+            "gesture buttons and L send the inputs in the spring legend across layout refreshes");
+        c.finger_up(2, 6);
+    }
+    const auto &pad = c.placed(E::DPad);
+    c.finger_down(3, {pad.centre.x, pad.centre.y - pad.radius * .7f}, 7);
+    c.set_layout(layout, area, 1);
+    check(c.buttons(8) == 0x10, "D-pad gestures work even with a hidden walking D-pad");
+    c.set_mode(AdaptiveMode::Interface);
+    c.set_layout(layout, area, 1);
+    check(c.buttons(9) == 0 && c.layout() == layout && !c.visible(E::Evade) && c.visible(E::Special),
+        "leaving gestures releases the D-pad and restores the player's interface settings");
+}
 void weapon_posture() {
     using E = AdaptiveElement;
     using P = WeaponPosture;
@@ -575,8 +691,9 @@ void weapon_profiles() {
             const auto output = a.output(1020);
             check(output.buttons == expected[p][d] && (output.buttons & 0xf0) == 0,
                 "weapon-specific flick emits only its PSP combination");
-            check(output.lateral == (profiles[p] == P::DualBlades && d == 2 ? -1.f : 0.f),
-                "only a deliberate left dual-blade flick overrides lateral movement");
+            check(output.lateral == 0.f, "the selector never steers the hunter with these weapons");
+            if (profiles[p] == P::DualBlades)
+                check(output.neutral_movement == (d == 2 || d == 3), "both Dual Blades side attacks center movement");
             a.end(1, 1030, true);
             check(a.output(1030).buttons == 0, "every weapon selector cancels without a phantom action");
         }
@@ -912,7 +1029,10 @@ void remaining_weapon_profiles() {
         P p;
         std::uint16_t primary, up, down, left, right;
     };
-    const Row rows[] = {{P::Bow, 0x1000, 0x2000, 0, 0, 0}};
+    const Row rows[] = {{P::HuntingHorn, 0x1000, 0x3000, 1, 0x3000, 0x2000}, {P::Lance, 0x1000, 0x2000, 1, 0, 0x3000},
+        {P::Gunlance, 0x1000, 0x3000, 0x3200, 0, 0x2000}, {P::SwitchAxe, 0x1000, 1, 0x3000, 0, 0x2000},
+        {P::LightBowgun, 0x2000, 1, 0, 0, 0}, {P::HeavyBowgun, 0x2000, 1, 0, 0x3000, 0},
+        {P::Bow, 0x1000, 0x2000, 0, 0, 0}};
     const Point directions[] = {{0, -50}, {0, 50}, {-50, 0}, {50, 0}};
     for (const auto &row : rows) {
         check(weapon_profile(row.p), "new weapon profile is a real weapon, not a secondary recognizer");
@@ -922,7 +1042,7 @@ void remaining_weapon_profiles() {
             "new main selectors wait for gesture recognition rather than pre-firing");
         check(a.output(1110).buttons == row.primary, "main held action uses the weapon's native primary button");
         a.end(1, 1200, false);
-        const bool ranged = row.p == P::Bow;
+        const bool ranged = row.p == P::LightBowgun || row.p == P::HeavyBowgun || row.p == P::Bow;
         check(a.output(1200).buttons == (ranged ? 0 : row.primary),
             "held ranged fire/charge releases without an extra pulse");
         a.begin(1, {0, 0}, 50, 2000, row.p);
@@ -957,7 +1077,21 @@ void remaining_weapon_profiles() {
     check(!weapon_profile(P::Off) && !weapon_profile(P::Aim) && !ranged_profile(P::Hammer) &&
             secondary_profile(P::Off) == P::Off && gesture_directions(P::Aim) == 0,
         "fallback and secondary profiles are not real weapon layouts");
-    for (auto profile : {P::Aim}) {
+    for (auto profile : {P::LanceGuard, P::GunlanceGuard}) {
+        for (unsigned i = 0; i < 4; ++i) {
+            AdaptiveAttack a;
+            a.begin(1, {0, 0}, 50, 1000, profile);
+            check(a.output(1000).buttons == 0x200, "lance-family shields guard immediately");
+            a.move(1, directions[i], 2000);
+            const std::uint16_t lance[] = {0x1200, 0x200, 0x1200, 0x2200};
+            const std::uint16_t gunlance[] = {0x200, 0x200, 0x1200, 0x200};
+            check(a.output(2000).buttons == (profile == P::LanceGuard ? lance[i] : gunlance[i]),
+                "late shield flick selects native poke/counter and unused directions keep guarding");
+            a.end(1, 2010, false);
+            check(a.output(2010).buttons == 0, "held shield action releases immediately");
+        }
+    }
+    for (auto profile : {P::WeaponAction, P::Aim}) {
         AdaptiveAttack a;
         a.begin(1, {0, 0}, 50, 1000, profile);
         a.move(1, {100, 100}, 1020);
@@ -982,7 +1116,7 @@ void remaining_weapon_profiles() {
 void ranged_controls() {
     using P = AttackProfile;
     using E = AdaptiveElement;
-    for (auto profile : {P::Bow}) {
+    for (auto profile : {P::LightBowgun, P::HeavyBowgun, P::Bow}) {
         AdaptiveControls c;
         c.set_bow_toggle(false); // Retained separate-aim comparison mapping.
 
@@ -1073,7 +1207,8 @@ void ranged_controls() {
 void dedicated_sheathe() {
     using E = AdaptiveElement;
     using P = AttackProfile;
-    for (auto profile : {P::LongSword, P::GreatSword, P::SwordAndShield, P::DualBlades, P::Hammer, P::Bow}) {
+    for (auto profile : {P::LongSword, P::GreatSword, P::SwordAndShield, P::DualBlades, P::Hammer, P::HuntingHorn,
+             P::Lance, P::Gunlance, P::SwitchAxe, P::LightBowgun, P::HeavyBowgun, P::Bow}) {
         AdaptiveControls c;
         auto layout = default_adaptive_layout();
         c.set_layout(layout, {0, 0, 1000, 600}, 1);
@@ -1081,7 +1216,7 @@ void dedicated_sheathe() {
         for (auto posture : {WeaponPosture::Unknown, WeaponPosture::Sheathed, WeaponPosture::Drawn}) {
             c.set_weapon_posture(posture);
             check(c.visible(E::Interact) == (posture == WeaponPosture::Drawn),
-                "all six supported drawn weapon layouts keep a dedicated sheath beside the visible item surface");
+                "all twelve drawn weapon layouts keep a dedicated sheath beside the visible item surface");
         }
         const auto at = c.placed(E::Interact).centre;
         c.set_item_area(Area{at.x - 70, at.y - 70, 140, 140});
@@ -1378,7 +1513,7 @@ void camera_taps() {
         for (unsigned read = 0; read < 3; ++read)
             check((c.buttons(2557) | c.sample_item_buttons(true)) == 0x8000,
                 "camera taps cannot turn queued item use into L+Square selection");
-        c.sample_item_buttons(true);
+        (void)c.sample_item_buttons(true);
     }
     c.release_all();
     c.finger_down(2, c.placed(E::Alternate).centre, 2580);
@@ -1731,46 +1866,471 @@ void bow_toggle_controls() {
     c.release_all();
 }
 
-void unavailable_weapons() {
+void bowgun_aim_controls() {
+    using P = AttackProfile;
+    using E = AdaptiveElement;
+    using D = AttackDirection;
+    for (auto profile : {P::LightBowgun, P::HeavyBowgun}) {
+        AdaptiveControls c;
+        c.set_layout(default_adaptive_layout(), {0, 0, 1000, 600}, 1);
+        c.set_attack_profile(profile);
+        c.set_weapon_posture(WeaponPosture::Drawn);
+        const auto aim = c.placed(E::Special).centre;
+        const auto left = c.placed(E::LeftFire).centre;
+        const auto main = c.placed(E::Attack).centre;
+        const auto toggle = [&](unsigned t) {
+            c.finger_down(1, aim, t);
+            c.finger_up(1, t + 10);
+        };
+        check(!c.visible(E::LeftFire) && !c.visible(E::Scope) && c.visible(E::Special),
+            "bowguns start with one aim control and no duplicate trigger");
+        c.finger_down(1, {500, 200}, 5);
+        c.finger_up(1, 10);
+        check(c.buttons(10) == 0x100, "gun camera recenter works outside aim");
+        c.finger_down(2, c.placed(E::Reload).centre, 12);
+        c.finger_up(2, 14);
+        c.finger_down(1, {500, 200}, 16);
+        c.finger_up(1, 18);
+        check(c.buttons(18) == 0x1000, "camera recenter cannot change a reload into L plus Triangle");
+        for (int i = 0; i < 3; ++i) (void)c.sample_fire_buttons(true);
+        c.finger_down(1, aim, 100);
+        c.finger_move(1, {aim.x, aim.y - 60}, 130);
+        check(c.buttons(350) == 0 && c.attack_direction(350, E::Special) == D::Up &&
+                c.attack_thumb(350, E::Special).y < aim.y && c.take_camera_drag().y == 0,
+            "holding the scope gesture cannot turn into quick aim or camera motion");
+        c.finger_up(1, 360);
+        const auto scope_pulse = [&](unsigned t) {
+            for (int n = 0; n < 3; ++n) {
+                const auto expected = n < 2 ? 0x200u : 0u;
+                check(!c.bowgun_aiming() && c.buttons(t) == expected && c.sample_fire_buttons(false) == expected &&
+                        c.sample_fire_buttons(true) == expected,
+                    "scope changes request two R reads and a release without latching quick aim");
+            }
+        };
+        scope_pulse(360);
+        for (const bool swipe : {false, true}) {
+            c.set_bowgun_scope(true);
+            check(c.visible(E::Special) && c.visible(E::LeftFire) && c.visible(E::Reload) && !c.visible(E::Scope),
+                "the scoped layout keeps the aim stick, duplicate fire and reload");
+            c.finger_down(1, aim, 400);
+            if (swipe) c.finger_move(1, {aim.x, aim.y - 60}, 405);
+            c.finger_up(1, 410, true);
+            check(c.sample_fire_buttons(true) == 0 && c.buttons(410) == 0 && !c.bowgun_aiming(),
+                "canceling either scope exit gesture leaves the sight alone");
+            c.finger_down(1, aim, 420);
+            if (swipe) c.finger_move(1, {aim.x, aim.y - 60}, 425);
+            c.finger_up(1, 430);
+            scope_pulse(430);
+            check(c.bowgun_scoped(), "a scope exit request waits for the game's scope flag");
+            c.set_bowgun_scope(false);
+            check(!c.visible(E::LeftFire) && c.visible(E::Special) && c.buttons(440) == 0,
+                "leaving scope restores the ordinary aim stick with no held input");
+        }
+        c.set_bowgun_scope(true);
+        c.finger_down(1, aim, 460);
+        c.set_bowgun_scope(false);
+        c.finger_up(1, 470);
+        check(!c.bowgun_aiming() && c.buttons(470) == 0, "external scope exit discards an unfinished tap");
+        c.finger_down(1, aim, 500);
+        c.finger_up(1, 510, true);
+        check(c.buttons(510) == 0, "canceling aim cannot latch R");
+        toggle(600);
+        check(!c.bow_aiming() && c.bowgun_aiming() && c.visible(E::LeftFire) && c.buttons(710) == 0x200,
+            "gun quick aim holds R without entering Bow charge mode");
+        c.finger_down(1, aim, 800);
+        c.finger_move(1, {aim.x, aim.y - 60}, 810);
+        c.finger_up(1, 820);
+        check(c.bowgun_aiming() && c.buttons(920) == 0x200, "scope gesture cannot interrupt quick aim");
+        for (auto e : {E::Attack, E::LeftFire}) {
+            const auto other = e == E::Attack ? E::LeftFire : E::Attack;
+            const auto at = c.placed(e).centre;
+            const float radius = c.placed(e).radius;
+            c.finger_down(2, at, 1000);
+            c.finger_down(3, {500, 200}, 1010);
+            c.finger_move(3, {517, 188}, 1020);
+            const auto drag = c.take_camera_drag();
+            check(c.held(e) && !c.held(other) && c.buttons(1110) == 0x2200 && drag.x == 17 && drag.y == -12,
+                "either trigger can fire while a different finger pans the sight");
+            c.finger_down(4, c.placed(other).centre, 1120);
+            c.finger_move(4, {at.x, at.y + 100}, 1125);
+            c.finger_up(4, 1130);
+            check(!c.held(other) && c.buttons(1150) == 0x2200, "the second trigger cannot steal a held shot");
+            c.finger_up(2, 1160);
+            c.finger_up(3, 1170);
+            check(c.buttons(1170) == 0x200 && c.sample_fire_buttons(true) == 0,
+                "lifting a held shot leaves quick aim without a Bow release or extra fire pulse");
+            const auto flick = [&](int x, int y, unsigned t, unsigned buttons, D d) {
+                c.finger_down(2, at, t);
+                c.finger_move(2, {at.x + x * radius, at.y + y * radius}, t + 10);
+                check(c.attack_direction(t + 10, e) == d && c.attack_direction(t + 10, other) == D::None &&
+                        c.buttons(t + 10) == buttons,
+                    "gun flick changes only the touched selector");
+                c.finger_up(2, t + 20);
+                check(c.buttons(t + 20) == buttons && c.buttons(t + 110) == 0x200,
+                    "a gun flick produces one chord and returns to aim");
+            };
+            flick(0, 1, 1200, 0x200, D::Blocked);
+            flick(0, -1, 1400, 0x201, D::Up);
+            flick(-1, 0, 1600, profile == P::HeavyBowgun ? 0x3200 : 0x200,
+                profile == P::HeavyBowgun ? D::Left : D::Blocked);
+            flick(1, 0, 1800, 0x200, D::Blocked);
+            c.finger_down(2, at, 2000);
+            c.finger_up(2, 2010);
+            check(c.buttons(2010) == 0x2200 && c.buttons(2100) == 0x200, "aimed gun taps fire Circle, never Triangle");
+        }
+        c.finger_down(2, left, 2400);
+        const auto ammo = c.placed(E::Alternate).centre;
+        c.finger_down(3, ammo, 2520);
+        c.finger_up(3, 2530);
+        check(c.buttons(2530) == 0x2200 && c.sample_item_buttons(true) == 0, "ammo cannot interrupt sustained fire");
+        toggle(2600);
+        c.finger_up(2, 2620);
+        check(!c.visible(E::LeftFire) && c.buttons(2620) == 0, "leaving aim cancels a held trigger");
+        toggle(2700);
+        c.finger_down(2, ammo, 2800);
+        c.finger_move(2, {ammo.x + 70, ammo.y}, 2810);
+        c.finger_up(2, 2820);
+        check(!c.bowgun_aiming() && c.buttons(2820) == 0 && c.sample_item_buttons(true) == 0x100,
+            "ammunition selection drops R before the native L sequence");
+        c.release_all();
+        for (auto action : {E::Evade, E::Interact, E::ItemBar}) {
+            toggle(3000);
+            c.finger_down(2, c.placed(action).centre, 3100);
+            check(!c.bowgun_aiming() && !(c.buttons(3110) & 0x200), "evade, sheathe and item use exit gun aim");
+            c.release_all();
+        }
+        toggle(4000);
+        c.finger_down(2, main, 4100);
+        c.set_mode(AdaptiveMode::Interface);
+        check(!c.bowgun_aiming() && c.buttons(4300) == 0, "opening a menu drops both R and fire");
+        c.set_mode(AdaptiveMode::Quest);
+        toggle(4400);
+        c.set_weapon_posture(WeaponPosture::Sheathed);
+        check(c.buttons(4500) == 0 && !c.visible(E::LeftFire), "sheathed guns cannot leave a latched sight");
+    }
+}
+
+void scope_and_reload_controls() {
+    using P = AttackProfile;
+    using E = AdaptiveElement;
+    for (auto profile : {P::LightBowgun, P::HeavyBowgun, P::Gunlance}) {
+        const bool gun = profile != P::Gunlance;
+        AdaptiveControls c;
+        c.set_layout(default_adaptive_layout(), {0, 0, 1000, 600}, 1);
+        c.set_attack_profile(profile);
+        check(!c.visible(E::Reload) && !c.visible(E::Scope), "weapon buttons require a confirmed drawn weapon");
+        c.set_weapon_posture(WeaponPosture::Drawn);
+        check(!c.visible(E::Scope), "the separate scope button is opt-in");
+        auto layout = default_adaptive_layout();
+        layout.at(E::Scope).shown = true;
+        c.set_layout(layout, {0, 0, 1000, 600}, 1);
+        check(c.visible(E::Reload) && c.visible(E::Scope) == gun, "only bowguns offer a scope beside reload");
+        const auto tap = [&](E button, unsigned t) {
+            c.finger_down(2, c.placed(button).centre, t);
+            c.finger_up(2, t + 5);
+        };
+        const auto pulse = [&](unsigned t, unsigned mask, unsigned held = 0) {
+            for (int n = 0; n < 3; ++n) {
+                const auto expected = n < 2 ? mask : 0u;
+                check(c.sample_fire_buttons(false) == expected && c.buttons(t) == (expected | held),
+                    "UI polling preserves the weapon tap and any held guard or aim");
+                check(c.sample_fire_buttons(true) == expected, "weapon tap lasts two game reads followed by release");
+            }
+        };
+        const auto attack = c.placed(E::Attack).centre;
+        const auto special = c.placed(E::Special).centre;
+        for (auto button : {E::Reload, E::Scope}) {
+            if (!c.visible(button)) continue;
+            const auto at = c.placed(button).centre;
+            c.finger_down(1, at, 100);
+            check(c.held(button) && c.buttons(400) == 0, "holding a weapon button waits for release");
+            c.finger_up(1, 410, true);
+            check(c.sample_fire_buttons(true) == 0, "canceling a weapon button discards the tap");
+            c.finger_down(1, at, 500);
+            c.finger_move(1, {500, 300}, 510);
+            c.finger_up(1, 520);
+            check(c.sample_fire_buttons(true) == 0, "sliding off a weapon button discards the tap");
+            c.finger_down(1, attack, 600);
+            tap(button, 720);
+            check(c.sample_fire_buttons(true) == 0 && c.buttons(730) == (gun ? 0x2000 : 0x1000),
+                "a held attack cannot pick up a second action");
+            c.finger_up(1, 740, true);
+            c.finger_down(1, at, 800);
+            tap(E::Attack, 810);
+            c.finger_up(1, 820);
+            check(c.sample_fire_buttons(true) == 0, "a shot started before lift also blocks the weapon tap");
+            c.release_all();
+        }
+        tap(E::Reload, 1000);
+        tap(E::Attack, 1010);
+        const auto ammo = c.placed(E::Alternate).centre;
+        if (gun) {
+            c.finger_down(2, ammo, 1020);
+            c.finger_move(2, {ammo.x + 70, ammo.y}, 1025);
+            c.finger_up(2, 1030);
+            check(c.sample_item_buttons(true) == 0, "a queued reload excludes ammunition selection");
+        }
+        if (!gun) {
+            for (int n = 0; n < 20; ++n)
+                check(c.sample_fire_buttons(false, true) == 0x200, "UI polling cannot advance the guard lead-in");
+            check(c.sample_fire_buttons(true) == 0x200 && c.sample_fire_buttons(true) == 0x200 &&
+                    c.sample_fire_buttons(true, true) == 0x200,
+                "Gunlance waits for a verified guard before pressing Circle");
+        }
+        pulse(1030, gun ? 0x1000 : 0x2200);
+        if (!gun) {
+            c.finger_down(1, special, 1100);
+            tap(E::Reload, 1110);
+            c.finger_move(1, {special.x - 70, special.y}, 1120);
+            check(c.sample_fire_buttons(true, true) == 0x200, "an existing guard still gets a clean Circle edge");
+            pulse(1120, 0x2200, 0x200);
+            c.finger_move(1, {special.x - 70, special.y}, 1130);
+            tap(E::Reload, 1140);
+            check(c.buttons(1150) == 0x1200 && c.sample_fire_buttons(true) == 0,
+                "Gunlance accepts reload from guard but not during a guarded thrust");
+            c.release_all();
+            tap(E::Reload, 1200);
+            for (int n = 0; n < 15; ++n)
+                check(c.sample_fire_buttons(true) == 0x200, "an unavailable guard never fires a shell");
+            check(c.sample_fire_buttons(true, true) == 0 && c.buttons(1800) == 0,
+                "a late guard cannot revive an expired reload");
+            for (auto button : {E::Evade, E::Interact}) {
+                tap(E::Reload, 1900);
+                check(c.sample_fire_buttons(true, button == E::Interact) == 0x200, "reload starts in guard");
+                c.finger_down(3, c.placed(button).centre, 1910);
+                check(
+                    c.sample_fire_buttons(true, true) == 0 && c.buttons(1910) == (button == E::Evade ? 0x4000 : 0x8000),
+                    "evade and sheath interrupt a pending guard");
+                c.finger_up(3, 1920);
+            }
+            tap(E::Reload, 2100);
+            c.set_weapon_posture(WeaponPosture::Sheathed);
+            check(c.sample_fire_buttons(true, true) == 0, "changing posture clears a pending reload");
+            continue;
+        }
+        c.finger_down(1, ammo, 1200);
+        tap(E::Scope, 1210);
+        c.finger_move(1, {ammo.x + 70, ammo.y}, 1220);
+        c.finger_up(1, 1230);
+        tap(E::Reload, 1240);
+        check(c.sample_item_buttons(true) == 0x100 && c.sample_fire_buttons(true) == 0,
+            "neither an ammo contact nor its pending L sequence accepts a weapon tap");
+        c.release_all();
+        c.finger_down(1, c.placed(E::Scope).centre, 1300);
+        tap(E::Reload, 1310);
+        c.finger_up(1, 1320);
+        pulse(1320, 0x200);
+        check(!c.bowgun_scoped(), "a short R request alone cannot confirm scope mode");
+        tap(E::Special, 1400);
+        tap(E::Reload, 1410);
+        pulse(1420, 0x1000, 0x200);
+        tap(E::Scope, 1430);
+        check(!c.bowgun_aiming() && c.buttons(1440) == 0 && c.sample_fire_buttons(true) == 0,
+            "switching from quick aim releases R for one read before tapping it");
+        pulse(1450, 0x200);
+        c.set_bowgun_scope(true);
+        check(c.bowgun_scoped() && c.visible(E::Special) && c.visible(E::LeftFire) && c.visible(E::Scope),
+            "the optional scope button coexists with the aim stick and duplicate trigger");
+        c.finger_down(1, c.placed(E::LeftFire).centre, 1500);
+        check(c.buttons(1620) == 0x2000, "scope fires Circle without holding R");
+        c.set_bowgun_scope(false);
+        c.finger_up(1, 1630);
+        check(!c.visible(E::LeftFire) && c.visible(E::Special) && c.buttons(1630) == 0,
+            "leaving scope releases the disappearing trigger");
+        tap(E::Special, 1700);
+        c.set_bowgun_scope(true);
+        check(!c.bowgun_aiming() && c.buttons(1710) == 0, "external scope activation releases latched R");
+        tap(E::Reload, 1720);
+        c.set_mode(AdaptiveMode::Interface);
+        c.set_mode(AdaptiveMode::Quest);
+        check(!c.bowgun_scoped() && c.sample_fire_buttons(true) == 0, "menus discard scope and pending reload");
+        c.set_bowgun_scope(true);
+        tap(E::Scope, 1800);
+        c.set_weapon_posture(WeaponPosture::Sheathed);
+        check(!c.visible(E::Scope) && !c.visible(E::Reload) && c.sample_fire_buttons(true) == 0,
+            "sheathing hides both controls and discards a pending scope tap");
+        c.set_weapon_posture(WeaponPosture::Drawn);
+        check(!c.bowgun_scoped(), "drawing again has no inherited scope");
+    }
+}
+
+void combo_swipe_choices() {
+    using P = AttackProfile;
+    using E = AdaptiveElement;
+    using D = AttackDirection;
+    using Window = mhp3rd::game::weapon::ComboWindow;
+    const auto request = [](unsigned id) { return std::uint64_t{1} << id; };
+    const auto bit = [](D d) { return static_cast<std::uint8_t>(1u << static_cast<unsigned>(d)); };
+    AdaptiveControls c;
+    c.set_layout(default_adaptive_layout(), {0, 0, 1000, 600}, 1);
+    c.set_weapon_posture(WeaponPosture::Drawn);
+    struct Route {
+        P profile;
+        unsigned request;
+        D direction;
+    };
+    constexpr Route routes[] = {{P::GreatSword, 20, D::Left}, {P::SwordAndShield, 19, D::Right},
+        {P::DualBlades, 3, D::Up}, {P::Hammer, 1, D::Right}, {P::HuntingHorn, 3, D::Right}, {P::Lance, 2, D::Down},
+        {P::Gunlance, 6, D::Up}, {P::SwitchAxe, 32, D::Up}, {P::LightBowgun, 6, D::Up}, {P::HeavyBowgun, 9, D::Left}};
+    for (auto [profile, id, d] : routes) {
+        c.set_attack_profile(profile);
+        check(!c.swipes(E::Attack) && !c.swipes(E::Reload), "switching weapons clears previous swipe availability");
+        c.set_combo_window(std::nullopt);
+        const auto all = gesture_directions(profile);
+        check(c.swipes(E::Attack) == SwipeChoices{all, all}, "unverified directions remain usable and dim");
+        c.set_combo_window(Window{request(id), 0});
+        check(c.swipes(E::Attack) == SwipeChoices{bit(d), 0}, "only the live native continuation is bright");
+        c.set_combo_window(Window{0, request(id)});
+        check(c.swipes(E::Attack) == SwipeChoices{bit(d), bit(d)}, "conditional continuation remains usable");
+        c.set_combo_window(Window{});
+        check(c.swipes(E::Attack) == SwipeChoices{}, "a closed window has no arrows");
+    }
+
+    c.set_attack_profile(P::HuntingHorn);
+    c.set_combo_window(Window{request(4), 0});
+    const auto note3 = static_cast<std::uint8_t>(bit(D::Up) | bit(D::Left));
+    check(c.swipes(E::Attack) == SwipeChoices{note3, bit(D::Left)}, "keep both variants of note three");
+    auto at = c.placed(E::Attack).centre;
+    c.finger_down(1, at, 10);
+    c.finger_move(1, {at.x - 100, at.y}, 20);
+    check(c.buttons(20) == 0x3000 && c.attack_direction(20, E::Attack) == D::Left,
+        "dim horn motion still emits the chord");
+    c.finger_up(1, 30, true);
+    c.set_combo_window(Window{request(5), 0});
+    check(c.swipes(E::Attack) == SwipeChoices{note3, bit(D::Up)}, "the other motion can take priority");
+    c.finger_down(1, at, 50);
+    c.finger_move(1, {at.x + 100, at.y}, 60);
+    check(c.buttons(60) == 0 && c.attack_direction(60, E::Attack) == D::Blocked, "closed direction sends no input");
+    c.finger_up(1, 70);
+    check(c.buttons(70) == 0, "a blocked flick cannot turn into a tap on release");
+
+    c.set_attack_profile(P::GreatSword);
+    c.set_combo_window(Window{request(3), 0});
+    at = c.placed(E::Attack).centre;
+    c.finger_down(1, at, 100);
+    c.finger_move(1, {at.x, at.y - 100}, 110);
+    c.set_combo_window(Window{});
+    check(c.buttons(500) == 0x1000, "closing the combo window preserves a charge already started");
+    c.finger_up(1, 510);
+    check(c.buttons(510) == 0, "releasing the charge still works");
+    c.finger_down(1, at, 520);
+    c.finger_up(1, 530);
+    check(c.buttons(530) == 0x1000, "an empty swipe mask leaves primary taps alone");
+
+    c.set_attack_profile(P::SwordAndShield);
+    c.set_combo_window(Window{request(19), 0});
+    const auto guard = gesture_directions(P::Guard);
+    check(c.swipes(E::Special) == SwipeChoices{guard, guard}, "guard flicks work while entering the stance");
+    c.set_combo_window(Window{request(16), 0});
+    check(c.swipes(E::Special) == SwipeChoices{bit(D::Down), 0}, "guard transitions use a separate mask");
+    at = c.placed(E::Special).centre;
+    c.finger_down(1, at, 600);
+    c.finger_move(1, {at.x + 100, at.y}, 610);
+    check(c.buttons(610) == 0x200, "a blocked shield flick leaves guard held");
+    c.finger_move(1, {at.x, at.y + 100}, 620);
+    check(c.buttons(620) == 0x1200, "an available shield flick can still follow");
+    c.finger_up(1, 630, true);
+    c.set_attack_profile(P::Lance);
+    c.set_combo_window(Window{request(14), request(10)});
+    check(c.swipes(E::Special) == SwipeChoices{static_cast<std::uint8_t>(bit(D::Up) | bit(D::Right)), bit(D::Right)},
+        "advancing guard and a conditional counter can coexist");
+    c.set_attack_profile(P::Gunlance);
+    c.set_combo_window(Window{request(7), 0});
+    check(c.swipes(E::Special) == SwipeChoices{bit(D::Left), 0} &&
+            c.swipes(E::Attack) == SwipeChoices{bit(D::Down), bit(D::Down)},
+        "guarded poke remains separate from Wyvern's Fire and reload");
+
+    for (auto profile : {P::LightBowgun, P::HeavyBowgun}) {
+        c.set_attack_profile(profile);
+        c.set_bowgun_scope(true);
+        c.set_combo_window(Window{request(6) | request(9), 0});
+        const auto expected = profile == P::HeavyBowgun ? bit(D::Left) : std::uint8_t{};
+        check(c.swipes(E::Attack) == SwipeChoices{expected, 0} && c.swipes(E::LeftFire) == c.swipes(E::Attack),
+            "scope excludes melee from both triggers");
+        at = c.placed(E::LeftFire).centre;
+        c.finger_down(1, at, 700);
+        c.finger_move(1, {at.x, at.y - 100}, 710);
+        check(c.attack_direction(710, E::LeftFire) == D::Blocked && c.buttons(710) == 0, "scoped melee is blocked");
+        c.finger_up(1, 720);
+        c.set_bowgun_scope(false);
+        c.set_combo_window(Window{request(6), 0});
+        check(c.swipes(E::Attack) == SwipeChoices{bit(D::Up), 0}, "leaving scope restores melee");
+    }
+    c.set_weapon_posture(WeaponPosture::Sheathed);
+    check(!c.swipes(E::Attack), "sheathing discards the last window");
+    c.set_weapon_posture(WeaponPosture::Drawn);
+    for (auto p : {P::LongSword, P::Bow}) {
+        c.set_attack_profile(p);
+        c.set_combo_window(Window{});
+        check(!c.swipes(E::Attack) && !c.swipes(E::Special), "the existing Long Sword and Bow paths stay independent");
+    }
+}
+
+void directional_weapon_actions() {
+    using P = AttackProfile;
+    using E = AdaptiveElement;
+    for (const auto p : {P::HuntingHorn, P::Lance}) {
+        AdaptiveControls c;
+        c.set_layout(default_adaptive_layout(), {0, 0, 1000, 600}, 1);
+        c.set_weapon_posture(WeaponPosture::Drawn);
+        c.set_attack_profile(p);
+        const auto e = p == P::Lance ? E::Special : E::Attack;
+        const auto at = c.placed(e).centre;
+        const auto buttons = p == P::Lance ? 0x1200 : 0x3000;
+        c.finger_down(1, {250, 400}, 100);
+        c.finger_move(1, {350, 400}, 110);
+        c.finger_down(2, at, 120);
+        c.finger_move(2, {at.x - 100, at.y}, 130);
+        check(
+            c.buttons(130) == buttons && c.stick(130).x == 0 && c.stick(130).y == 0 && c.attack_thumb(130, e).x < at.x,
+            "left flick selects a neutral poke or backward horn strike");
+        c.finger_up(2, 140, true);
+        check(c.stick(140).x > .6f, "neutral override preserves the movement contact");
+        c.finger_down(2, at, 200);
+        c.finger_move(2, {at.x, at.y - 100}, 210);
+        check(
+            c.buttons(210) == buttons && c.stick(210).y == -1 && c.stick(210).x == 0 && c.attack_thumb(210, e).y < at.y,
+            "up selects a horn slam or advancing guard");
+        c.finger_up(2, 220);
+        check(c.stick(320).x > .6f && c.buttons(320) == 0, "temporary forward input fully releases");
+    }
+}
+
+void weapon_transitions() {
     using P = AttackProfile;
     using E = AdaptiveElement;
     for (auto profile : {P::HuntingHorn, P::Lance, P::Gunlance, P::SwitchAxe, P::LightBowgun, P::HeavyBowgun}) {
-        check(!weapon_profile(profile) && !ranged_profile(profile) && secondary_profile(profile) == P::Off &&
-                gesture_directions(profile) == 0,
-            "deferred weapons have no Adaptive gesture implementation");
-        AdaptiveAttack attack;
-        check(!attack.begin(1, {0, 0}, 40, 1000, profile) && attack.output(1200).buttons == 0,
-            "disabled primary recognizers reject contacts");
+        check(weapon_profile(profile) && gesture_directions(profile) != 0, "each weapon has an active selector");
         AdaptiveControls c;
         c.set_layout(default_adaptive_layout(), {0, 0, 1000, 600}, 1);
-        c.set_attack_profile(P::Bow);
         c.set_weapon_posture(WeaponPosture::Drawn);
+        c.set_attack_profile(P::Bow);
         c.finger_down(1, c.placed(E::Attack).centre, 1000);
         c.set_attack_profile(profile);
-        check(c.quest_unavailable(), "deferred class disables the Quest controls");
-        for (std::size_t i = 0; i < kAdaptiveElements; ++i) {
-            const auto e = static_cast<E>(i);
-            check(!c.visible(e), "all Quest elements, including commands and movement, are hidden");
-            c.finger_down(10 + i, c.placed(e).centre, 1100);
-            c.finger_move(10 + i, {500, 400}, 1110);
-            c.finger_up(10 + i, 1120, false);
-        }
-        check(c.buttons(1200) == 0 && c.sample_item_buttons(true) == 0 && c.sample_fire_buttons(true) == 0 &&
-                c.stick(1200).x == 0 && c.stick(1200).y == 0 && c.take_camera_drag().x == 0,
-            "hidden Quest controls cannot generate input or retain an old supported weapon charge");
+        check(c.visible(E::Attack) && c.visible(E::Special) && c.visible(E::Stick) && c.buttons(1200) == 0 &&
+                !c.bow_aiming(),
+            "switching weapons clears a previous Bow charge");
+        const auto special = c.placed(E::Special).centre;
+        c.finger_down(2, special, 1200);
+        c.finger_move(2, {special.x - 100, special.y}, 1210);
+        const auto expected = ranged_profile(profile)       ? 0
+            : profile == P::Lance || profile == P::Gunlance ? 0x1200
+                                                            : 0x200;
+        check(c.buttons(1400) == expected, "secondary actions retain their contact during a drag");
+        c.finger_up(2, 1410);
+        check(c.buttons(1410) == 0, "holding aim, an action or guard does not extend R after release");
         c.set_mode(AdaptiveMode::Hub);
         c.set_layout(default_adaptive_layout(AdaptiveMode::Hub), {0, 0, 1000, 600}, 1);
-        check(!c.quest_unavailable() && c.visible(E::Alternate), "village controls remain available");
-        c.finger_down(30, c.placed(E::Alternate).centre, 1300);
-        check(c.buttons(1300) == 0x2000, "an unsupported weapon can still talk to village NPCs");
+        check(c.visible(E::Alternate), "village controls remain available");
+        c.finger_down(3, c.placed(E::Alternate).centre, 1500);
+        check(c.buttons(1500) == 0x2000, "village NPCs accept ordinary Circle");
         c.set_mode(AdaptiveMode::Interface);
         c.set_layout(default_adaptive_layout(AdaptiveMode::Interface), {0, 0, 1000, 600}, 1);
         check(c.visible(E::DPad) && c.visible(E::Evade), "native menus retain navigation and cancel");
         c.set_mode(AdaptiveMode::Quest);
-        c.set_attack_profile(P::LongSword);
         c.set_layout(default_adaptive_layout(), {0, 0, 1000, 600}, 1);
-        check(!c.quest_unavailable() && c.visible(E::Attack) && c.buttons(1500) == 0,
-            "returning to a supported weapon restores clean Quest input");
+        check(c.attack_profile() == profile && c.visible(E::Attack) && c.buttons(1600) == 0,
+            "the correct quest layout returns without stale input");
     }
 }
 
@@ -1789,11 +2349,17 @@ int main() {
     sword_and_shield_items();
     dedicated_sheathe();
     remaining_weapon_profiles();
-    unavailable_weapons();
+    weapon_transitions();
+    bowgun_aim_controls();
+    scope_and_reload_controls();
+    combo_swipe_choices();
+    directional_weapon_actions();
     ranged_controls();
     compact_commands();
     command_commit_contract();
     context_modes();
+    hub_actions();
+    spring_gestures();
     weapon_posture();
     timing();
     directions();

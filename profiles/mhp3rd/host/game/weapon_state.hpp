@@ -32,8 +32,22 @@ enum class Posture : std::uint8_t { Unknown, Sheathed, Drawn };
 
 // Validated local actor in a quest; unavailable during loading or outside quests.
 [[nodiscard]] std::uint32_t hunter_actor(const Ram &ram);
+[[nodiscard]] bool local_dual_blades_drawn(const Ram &ram, std::uint32_t actor);
 [[nodiscard]] Posture read_posture(const Ram &ram);
 [[nodiscard]] Posture current_posture();
+// The game's full-screen bowgun scope, independent of holding R for quick aim.
+[[nodiscard]] bool scope_active();
+// The drawn Gunlance has entered a guard stance that accepts a full reload.
+// The game still checks ammunition when the player presses Circle.
+[[nodiscard]] bool gunlance_guard_ready();
+
+// Note slots of the local hunter's drawn horn in native button order.
+enum class HornNote : std::uint8_t { White = 1, Purple, Red, Blue, Green, Yellow, Cyan, Orange };
+struct HornNotes {
+    HornNote first, second, third;
+    bool operator==(const HornNotes &) const = default;
+};
+[[nodiscard]] std::optional<HornNotes> current_horn_notes();
 
 struct Equipped {
     Type type;
@@ -49,6 +63,15 @@ struct LongSwordActions {
 };
 [[nodiscard]] std::optional<LongSwordActions> read_actions(const Ram &ram);
 [[nodiscard]] std::optional<LongSwordActions> current_actions();
+
+// Native request IDs are local to the equipped weapon. A conditional route
+// is in its timing window but still needs a direction or another game check.
+// The sets are disjoint. Unknown data must leave manual input available.
+struct ComboWindow {
+    std::uint64_t open{}, conditional{};
+    bool operator==(const ComboWindow &) const = default;
+};
+[[nodiscard]] std::optional<ComboWindow> current_combo_window();
 
 // Prefer the equipped record. During quest gameplay a verified local actor
 // can supply a missing record. Never scan inventory or infer from models.

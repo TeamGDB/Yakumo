@@ -15,7 +15,6 @@ enum class AttackProfile : std::uint8_t {
     SwordAndShield,
     DualBlades,
     Hammer,
-    // Deferred class labels are retained only for unsupported-weapon notices.
     HuntingHorn,
     Lance,
     Gunlance,
@@ -27,6 +26,10 @@ enum class AttackProfile : std::uint8_t {
     HammerCharge,
     DemonToggle,
     GreatSwordGuard,
+    LanceGuard,
+    GunlanceGuard,
+    WeaponAction,
+    BowgunAim,
     Aim
 };
 [[nodiscard]] bool weapon_profile(AttackProfile profile);
@@ -35,9 +38,15 @@ enum class AttackProfile : std::uint8_t {
 enum class AttackDirection : std::uint8_t { None, Pending, Primary, Up, Down, Left, Right, Blocked };
 // Configured flick routes, not a prediction of the game's current combo window.
 [[nodiscard]] std::uint8_t gesture_directions(AttackProfile profile);
+struct SwipeChoices {
+    std::uint8_t enabled{};
+    std::uint8_t uncertain{}; // Subset of enabled, drawn with less emphasis.
+    bool operator==(const SwipeChoices &) const = default;
+};
 struct AttackOutput {
     std::uint16_t buttons{};
-    float lateral{};         // optional full left/right analog deflection, never D-pad
+    float lateral{}; // optional full left/right analog deflection, never D-pad
+    bool forward{};
     bool neutral_movement{}; // suppress touch movement only for this action
 };
 
@@ -51,6 +60,8 @@ public:
     void end(std::uint64_t id, std::uint64_t ms, bool canceled);
     void clear();
     void set_available(std::optional<std::uint8_t> mask);
+    void set_swipes(std::optional<SwipeChoices> choices) { swipes_ = choices; }
+    [[nodiscard]] std::optional<SwipeChoices> swipes() const { return swipes_; }
     [[nodiscard]] bool held() const;
     [[nodiscard]] AttackDirection direction(std::uint64_t ms) const;
     [[nodiscard]] AttackOutput output(std::uint64_t ms) const;
@@ -58,6 +69,7 @@ public:
 private:
     [[nodiscard]] bool allowed(AttackDirection direction) const;
     std::optional<std::uint8_t> available_;
+    std::optional<SwipeChoices> swipes_;
     AttackProfile profile_{AttackProfile::LongSword};
     bool bow_hold_{};
     std::optional<std::uint64_t> owner_;

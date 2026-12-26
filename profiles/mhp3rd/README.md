@@ -358,7 +358,9 @@ Every controller is also logged when it appears, with `[pad]`: name, USB ids, GU
 
 ### Touch screen
 
-On a touch screen (the Android app, or any screen SDL reports touches from) controls are drawn over the game once it is touched, and hidden again when a gamepad or the keyboard is used. Controls → *Touch screen* → *Layout* chooses between two:
+Touching the screen shows the controls. Using a gamepad or keyboard hides them.
+**Controls → Touch Screen → Layout** offers PSP buttons, Action and
+[Adaptive](#adaptive-touch-layout). PSP buttons are the default on every platform.
 
 - **PSP buttons** (the default): a stick that appears where the left thumb lands, the four face buttons in the PSP's diamond on the right, L and R at the top corners, a D-pad at the left edge, and Select, the menu button and Start small at the top. R3 sits in the bottom-right corner and uses the gamepad's R3 assignment (lock-on by default). The small *D-PAD* button hides or shows the D-pad during play, releases held directions when hidden and saves the same visibility state used by the editor. The ordinary Controls menu hides the legacy D-Pad switch; its underlying setting is retained.
 - **Action**: large buttons named for what they do, each pressing a PSP button or two in the same frame:
@@ -396,14 +398,19 @@ settings. PSP and Action layouts keep their own arrangements.
 
 Adaptive switches between three contexts:
 
-- **Village**: movement, camera, NPC interaction, sprint and the game menu.
-  The unused X/evade button is hidden, including in older saved layouts; Square
-  keeps its binding and uses the interaction-hand icon.
+- **Village** covers walking in the village and at home. Tap the speech bubble
+  (○) to talk or the object or door icon (□) to interact. Some doors also
+  offer a folded map (△) to choose a destination. Unknown prompts keep the
+  hand and speech buttons.
 - **Quest**: weapon controls, item gestures, evade, camera and lock-on.
 - **Interfaces**: D-pad, the four ordinary PSP face buttons, L/R, Start and
   Select. This also covers title/character selection, quest rewards and the
   post-quest save prompt, including after Abandon. Combat,
   item swipes and camera drags are disabled while navigating interfaces.
+
+At either Gathering Hall entrance, tap Wi-Fi in the **Interact** position
+(✕) to go online or crossed-out Wi-Fi in the **Evade** position (□) to
+enter offline. Only offline entry appears until online play unlocks.
 
 The editor's **Layout** row selects **Quest**, **Village** or **Interfaces**.
 Each keeps its own positions, sizes, bindings and visibility, under
@@ -421,7 +428,7 @@ for comparison with the previous quest-only arrangement.
 In quests, the live weapon posture also changes the controls: while sheathed,
 the main attack button sends its ordinary binding immediately rather than waiting
 for an attack gesture; the sprint, interaction and item-use icons are shown.
-With a supported weapon drawn, its attack selector returns. A posture transition cancels
+Drawing a weapon restores its attack selector. A posture transition cancels
 old action contacts so a held sprint/draw cannot turn into an unintended attack,
 but preserves movement, camera, evade and item-selection contacts. Interface
 buttons are unaffected. Unknown posture retains the previous behavior.
@@ -434,7 +441,7 @@ movement stick on the left, a compact action arc on the right, a switchable
 D-pad, camera drags in free space and R3 in the bottom-right corner. The editor
 can also make the movement stick fixed. The three layouts have independent
 placements; selecting Adaptive never moves the player's saved HUD.
-The Quest editor's **Weapon Preview** shows the six supported weapon layouts and their
+The Quest editor's **Weapon Preview** shows all twelve weapon layouts and their
 input guides without changing equipped gear. Selected controls show their touch
 margin. During a drag the panel stays still, becomes translucent and lets the
 pointer pass through; release restores the options. The switchable D-pad is a
@@ -460,18 +467,11 @@ keeps the bar open. Taps use the item only after L
 has been released. Opening the menu or switching input/layout cancels pending
 gestures. This uses normal PSP input, not a direct item-selection hook.
 
-Adaptive Quest layouts support **Long Sword, Great Sword, Sword and Shield,
-Dual Blades, Hammer and Bow**. Hunting Horn, Lance, Gunlance, Switch Axe, Light
-Bowgun and Heavy Bowgun are deferred: equipping one immediately shows a warning,
-including in the village or equipment menu, with a gold **Close** button matching
-Yakumo's menu. Its Adaptive Quest controls are hidden; village and native-menu
-touch controls remain available. Choose a supported weapon or switch to PSP or
-Action in Controls. A dismissed warning does not repeat for the same class or
-when entering a quest.
-
-The local hunter's real equipped class and ID are refreshed once per original
-game flip. Missing equipment and custom bindings retain their ordinary fallback.
-Original SVG icons are baked into built-in geometry; no files need installing.
+Adaptive supports [all twelve weapons](#adaptive-weapon-gestures). Changing
+equipment keeps touch controls available without a warning. Yakumo checks the
+local hunter's equipped class and ID once per original game frame. If the class
+is unknown, ordinary buttons remain available. Custom bindings take precedence.
+The weapon icons are built in.
 
 Sprint and evade are separate quest buttons, even with the weapon sheathed.
 Hold sprint to run; press evade separately when needed. Holding both sends R + X.
@@ -480,40 +480,28 @@ are preserved. A quick tap in free camera space recenters the view; a drag rotat
 it. Item, movement and button contacts are not camera taps. The camera shortcut
 is disabled by the `MHP3RD_ADAPTIVE_COMPACT=0` comparison switch.
 
-Attack-direction hints are outlined chevrons outside the stick circle; the selected
-direction is slightly larger and gold. They do not expand the touch target.
-For **Long Sword**, directional arrows now follow the local hunter's actual
-transition table and its animation/input-buffer window. Idle has no side arrows;
-eligible combo windows add the legal fade directions. Recovery suppresses the
-main selector. An unavailable flick cannot become an ordinary strike. Unknown
-states keep their input fallback. The other new profiles show fixed gesture legends,
-not predictions of charge level, Demon mode or a currently legal combo window.
-Set `MHP3RD_ADAPTIVE_COMBOS=0` to compare with unrestricted gestures. The separate
-weapon special action is unchanged.
+Arrows outside the stick grow slightly when selected. They turn gold unless
+they show a Hunting Horn note color. They do not expand the touch target.
+For **Long Sword**, arrows follow the local hunter's current animation and
+input window. A side fade requires a preceding attack. During recovery the main
+selector can be unavailable. A blocked flick cannot become an ordinary strike.
+Unknown states keep ordinary input. **Bow** keeps its upward melee and Arc
+Shot gestures.
 
-For a drawn **Bow**, tap the scope button to enter/leave aim. Drag free screen
-space to aim. In this mode the main selector becomes a charge/fire button and a
-smaller **Left Fire Button** appears on the left: hold either to charge, release
-to shoot. While charging, swipe either button upward to add Circle for native
-Arc Shot without releasing Triangle. Both share one charge. Outside aim, an
-upward flick sends Circle; downward flicks are unassigned. Coatings remain on
-the separate coating control. Holding
-the main selector first charges with Triangle; an upward swipe then adds Circle
-without dropping that charge. The game decides whether the charge permits Arc Shot.
-Both aimed fire surfaces show the same upward arrow and movable inner cap as the
-ordinary selector. Only the owning finger moves its cap; lifting returns it to
-its edited centre. The left duplicate keeps its smaller editable size. The left duplicate can be moved, resized or
-hidden in the Quest editor with Weapon Preview set to Bow. This is a testable
-candidate; cancellation and native animation timing still need device checks.
+For the other ten weapons, a confirmed unavailable direction disappears and
+its flick is blocked. A dim arrow means the game state is uncertain and you
+can still try the move. This also applies to the left fire button on both
+bowguns and guard flicks on Sword and Shield, Lance and Gunlance. Set
+`MHP3RD_ADAPTIVE_COMBOS=0` to compare with unrestricted gestures.
 
 The compact arrangement groups **Yakumo**, **Game Menu**, **Select**, **Camera**
 and **Interface / Auto** under the three-dot Commands button. Opening it releases
 gameplay contacts; an outside tap dismisses it without reaching gameplay. In
-quests all six supported weapon layouts show a dedicated sheath button while
+quests all twelve weapon layouts show a dedicated sheath button while
 the weapon is drawn. Item-HUD taps still send Square (use item when sheathed,
 sheathe when drawn). With a confirmed drawn Sword and
 Shield, an item tap instead sends native R + Square to use it without sheathing.
-The separate sheath button sends ordinary Square for all six supported weapons.
+The separate sheath button sends ordinary Square by default.
 Its position, binding and visibility remain editable under Interact / Sheathe.
 No automatic item use is queued after sheathing. The editable item strip remains
 available if HUD is hidden. It shows a sheathing symbol for other drawn weapons
@@ -525,44 +513,68 @@ Saved positions/bindings remain intact. `MHP3RD_ADAPTIVE_COMPACT=0` restores the
 previous separate controls for comparison. Interfaces retain D-pad, L/R and face
 buttons; Confirm is green and Cancel red.
 
-| Profile | Main selector | Secondary action |
-| --- | --- | --- |
-| Long Sword | Tap/hold Triangle; up Circle; down Triangle + Circle; left/right Triangle + Circle with analog direction | Hold R for Spirit attack |
-| Great Sword | Tap/hold Triangle; up Triangle charge; right Circle; down Triangle + Circle; left Select (kick) | Immediate captured R guard; lift releases guard |
-| Sword and Shield | Tap/hold Triangle; up Triangle + Circle; right Select (spin); down Circle with neutral touch movement; left Circle with ordinary movement | Immediate R guard; left/right R + Circle; down R + Triangle; up keeps guarding. Shield target is 35% larger; evade remains separate |
-| Dual Blades | Tap/hold Triangle; up Triangle + Circle; sides Circle (left also supplies left analog); down unassigned | Immediate R mode button with a short release pulse for quick taps |
-| Hammer | Tap/hold Triangle; right Circle; other flicks unassigned | Hold to charge with R, lift to release immediately; finger drift keeps the charge held |
+#### Adaptive weapon gestures
 
-| Bow | Outside aim: hold/release Triangle, up Circle, down unassigned; up during a charge adds Circle without releasing Triangle. In aim: hold/release either fire button; up adds Circle for Arc Shot | Tap to enter/leave aim; drag free screen space to aim |
+These are the default PSP inputs with the weapon drawn. Flick from where your
+finger lands on the main selector. A dash means the direction has no action.
+The last column describes the separate special button and its own flicks.
 
-These are experimental P3rd button mappings, not a claim that the iOS gesture
-bindings carry over unchanged. The game still controls legal combos and charge
-levels. Great Sword charge stops immediately when its contact is lifted. Sword
-and Shield guard flicks remain selectable after holding guard. Automated tests
-check input outputs, ownership and release; new profiles still need real weapon/gameplay testing on Windows and Android.
+| Weapon | Tap or hold | Up | Down | Left | Right | Special button |
+| --- | --- | --- | --- | --- | --- | --- |
+| Long Sword | △ | ○ | △ + ○ | △ + ○ and move left | △ + ○ and move right | R for Spirit attacks |
+| Great Sword | △ | △ charge | △ + ○ | Select (kick) | ○ | Hold R to guard |
+| Sword and Shield | △ | △ + ○ | ○ with neutral movement | ○ with movement | Select (spin) | Hold R to guard. Left/right add ○, down adds △, up keeps guarding |
+| Dual Blades | △ | △ + ○ | — | ○ attack left | ○ attack right | R to switch mode |
+| Hammer | △ | — | — | — | ○ | Hold R to charge, lift to release |
+| Hunting Horn | △ | △ + ○ forward slam | Select (handle) | △ + ○ with neutral movement | ○ | R to perform, R again for encore |
+| Lance | △ | ○ | Select (charge) | — | △ + ○ | Hold R to guard. Up adds △ with forward movement, left adds △ with neutral movement, right adds ○ |
+| Gunlance | △ | △ + ○ | R + △ + ○ (Wyvern's Fire) | — | ○ | Hold R to guard. Left adds △ |
+| Switch Axe | △ | Select | △ + ○ | — | ○ | R to morph or reload |
+| Light Bowgun | ○ fire | Select (melee) | — | — | — | Tap for quick aim, flick up for scope |
+| Heavy Bowgun | ○ fire | Select (melee) | — | △ + ○ (crouch) | — | Tap for quick aim, flick up for scope |
+| Bow | Hold △ to charge, lift to shoot | ○ melee, adds ○ during charge | — | — | — | Tap to enter or leave aim |
 
-Long Sword selector details:
+On **Hunting Horn**, the center note and arrows use your horn's colors.
+Tap for note 1, flick right or down for note 2, and flick up or left for note 3.
 
-| Attack selector gesture | PSP input |
-| --- | --- |
-| Tap, or hold without dragging | Triangle |
-| Drag up | Circle |
-| Drag down | Triangle + Circle |
-| Drag left / right | Triangle + Circle with left / right analog input |
+For **Long Sword**, a side flick supplies the matching analog direction for
+a fade slash. The gesture locks after choosing a direction or holding
+still for 110 ms. Short taps and flicks last 85 ms after lift so the 30 Hz
+game can sample them. Lift and touch again to choose another action.
 
-The separate **R** button remains available for spirit attacks. Gesture distance
-starts at the finger-down point, so an off-centre press does not accidentally
-select a direction. Direction is chosen once per contact; lift and touch again
-to choose another action. A stationary hold selects Triangle after 110 ms, and
-cannot change into another gesture afterward. Short released taps/flicks remain
-available for 85 ms so the original 30 Hz game can sample them. Canceled touches,
-menu entry, input takeover, layout changes and equipment changes clear captured
-input. Only one finger owns the attack selector. Side gestures use analog input,
-not camera D-pad commands; other fingers can still operate movement and camera.
+For **Dual Blades**, flick left or right to attack on that side without
+turning the hunter. You can leave the movement stick centered.
 
-These are initial weapon profiles; complete context-sensitive combo hints
-and interaction prompts are still being developed. Actual animation transitions, touch hardware and multiplayer
-need gameplay verification.
+On **Gunlance**, tap **Reload** once. Yakumo holds R briefly and adds ○ when
+guard is ready. If the request times out, tap again to retry. Pressing ○
+after a shell still requests a quick reload.
+On either bowgun, **Reload** sends △ even in quick aim or through the scope.
+
+For **Light Bowgun** and **Heavy Bowgun**, use the game's **Bowgun Quick Aim
+Type 2** for both aim modes. Draw the weapon and tap **Quick Aim** to toggle
+aim (held R). Drag free screen space to pan. With quick aim off, flick the
+stick up to open the scope. Tap the same stick or flick up again to exit.
+The optional **Bowgun Scope** button is hidden by default. Enable **Shown**
+in the Quest layout editor to keep it visible. Saved choices are preserved.
+Tap the button to open or close the scope, releasing quick aim first.
+
+In either mode the **Left Fire Button** has the same gestures as the main
+selector. Both fire buttons block melee while the scope is open. Heavy Bowgun also
+has a left flick for crouching fire. Evading, using the item or ammo controls,
+changing weapons or switching contexts ends toggled aim.
+
+For **Bow**, tap the scope button and drag free screen space to aim. Hold the
+main selector or the smaller **Left Fire Button** to charge, then release to
+shoot. Swipe up while charging on either button to add Circle for Arc Shot
+without dropping Triangle. Both buttons share one charge. Each has an upward
+arrow and a cap that moves with the finger. Edit the left button in the Bow
+preview. Outside aim, a quick upward flick requests melee and a charged
+upward swipe still requests Arc Shot. Down has no action.
+
+With any ranged weapon, swipe the ammo or coating button left (L + △) or right
+(L + X) to select one entry. On Bow, tap it to apply or remove a coating.
+See [Adaptive touch controls](../../docs/ADAPTIVE_CONTROLS.md) for action
+timing, cancellation and device testing limits.
 
 ## On-screen keyboard
 
@@ -1331,8 +1343,10 @@ The renderer then leaves out the HUD packets' draws, and nothing else: their oth
 | `MHP3RD_PAD_TRIGGER` | `0.25` | How far LT/RT travel before they press anything (menu: Trigger Point) |
 | `MHP3RD_CHORD_WINDOW` | `50` | Milliseconds an input that begins a longer chord waits for the rest, 0 to 200; `0` or `off` acts at once (menu: Chord Window) |
 | `MHP3RD_ADAPTIVE_CONTEXT` | `1` | `0` disables automatic Adaptive context switching for comparison; the UI button remains available |
+| `MHP3RD_ADAPTIVE_COMBOS` | `1` | `0` disables combo availability checks and keeps assigned gestures usable |
+| `MHP3RD_ADAPTIVE_HUB_PROMPTS` | `1` | `0` restores the hand and speech buttons while walking in the village and at home |
 | `MHP3RD_TOUCH_AIM_CARDINAL` | `1` | `0` restores full-diagonal touch aim requests for comparison with the axis-priority fix |
-| `MHP3RD_ADAPTIVE_BOW_TOGGLE` | `1` | `0` restores held-R aim instead of the Bow aim toggle and left fire duplicate |
+| `MHP3RD_ADAPTIVE_BOW_TOGGLE` | `1` | `0` restores held R and drag-to-aim on the special button for Bow and both bowguns, disabling the toggle and left fire button |
 | `MHP3RD_ADAPTIVE_COMPACT` | `1` | `0` restores the previous separate Adaptive utility buttons and Square control |
 | `MHP3RD_ADAPTIVE_POSTURE` | `1` | `0` disables Adaptive drawn/sheathed actions and icons for comparison |
 | `MHP3RD_TOUCH_LAYOUT` | unset | The touch layout for this run: `psp`, `action` or `adaptive` (menu: Layout) |

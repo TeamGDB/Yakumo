@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <optional>
 
 namespace mhp3rd::ui {
@@ -53,9 +54,11 @@ void open_touch_editor() {
     s.psp = settings::current().touch_layout == settings::TouchLayout::Psp;
     s.adaptive = settings::current().touch_layout == settings::TouchLayout::Adaptive;
     if (s.psp || s.adaptive) s.panel_place = 2;
-    if (s.adaptive) s.adaptive_mode = Layer::get().renderer().adaptive_touch_controls().mode();
     if (s.adaptive) {
-        const auto profile = Layer::get().renderer().adaptive_touch_controls().weapon_profile();
+        const auto &controls = Layer::get().renderer().adaptive_touch_controls();
+        s.adaptive_mode = input::touch::uses_interface_layout(controls.mode()) ? input::touch::AdaptiveMode::Interface
+                                                                               : controls.mode();
+        const auto profile = controls.weapon_profile();
         if (input::touch::weapon_profile(profile)) s.preview = profile;
     }
     focus_next_row();
@@ -78,7 +81,7 @@ void touch_editor_frame(bool back) {
     const auto &adaptive = Layer::get().renderer().adaptive_touch_controls();
     auto &adaptive_settings = settings::adaptive_layout(s, st.adaptive_mode);
     const std::size_t count = st.psp ? input::touch::kPspElements
-        : st.adaptive                ? input::touch::kAdaptiveElements - 1
+        : st.adaptive                ? input::touch::kAdaptiveElements
                                      : input::touch::kElements;
     const auto placement = [&](std::size_t i) -> input::touch::Placement & {
         if (st.psp) return s.touch_psp.elements[i];
@@ -89,6 +92,20 @@ void touch_editor_frame(bool back) {
         if (st.psp) return input::touch::default_psp_layout().elements[i];
         if (st.adaptive) return input::touch::default_adaptive_layout(st.adaptive_mode).elements[i];
         return input::touch::default_action_layout().elements[i];
+    };
+    // Drawing and picking must agree, including hidden buttons the player can restore.
+    const auto in_preview = [&](std::size_t i) {
+        if (st.psp)
+            return !input::touch::is_combo(static_cast<input::touch::PspElement>(i)) || placement(i) != normal(i);
+        if (!st.adaptive) return true;
+        using P = input::touch::AttackProfile;
+        const auto element = static_cast<A>(i);
+        const bool quest = st.adaptive_mode == input::touch::AdaptiveMode::Quest;
+        const bool bowgun = st.preview == P::LightBowgun || st.preview == P::HeavyBowgun;
+        if (element == A::LeftFire) return quest && input::touch::ranged_profile(st.preview);
+        if (element == A::Scope) return quest && bowgun;
+        if (element == A::Reload) return quest && (bowgun || st.preview == P::Gunlance);
+        return element != A::YakumoMenu;
     };
     const auto linked_items = [&](std::size_t i) {
         return st.adaptive && st.adaptive_mode == input::touch::AdaptiveMode::Quest &&
@@ -113,11 +130,7 @@ void touch_editor_frame(bool back) {
     ImDrawList *list = ImGui::GetBackgroundDrawList();
     list->AddRectFilled({0.0f, 0.0f}, io.DisplaySize, IM_COL32(0, 0, 0, 90));
     for (std::size_t i = 0; i < count; ++i) {
-        if (st.psp && input::touch::is_combo(static_cast<input::touch::PspElement>(i)) && placement(i) == normal(i))
-            continue;
-        if (st.adaptive && static_cast<A>(i) == A::LeftFire &&
-            (st.adaptive_mode != input::touch::AdaptiveMode::Quest || st.preview != input::touch::AttackProfile::Bow))
-            continue;
+        if (!in_preview(i)) continue;
         const auto e = static_cast<Element>(i);
         ElementLook look;
         look.opacity = std::max(s.touch_opacity, 0.6f);
@@ -126,7 +139,7 @@ void touch_editor_frame(bool back) {
             look.hidden = look.hidden || !s.touch_dpad;
         if (st.adaptive && st.adaptive_mode == input::touch::AdaptiveMode::Quest) {
             const auto element = static_cast<A>(i);
-            look.bow_aiming = element == A::LeftFire && st.preview == input::touch::AttackProfile::Bow;
+            look.bow_aiming = element == A::LeftFire && input::touch::ranged_profile(st.preview);
             if (element == A::Attack || element == A::Special)
                 look.available = input::touch::gesture_directions(
                     element == A::Special ? input::touch::secondary_profile(st.preview) : st.preview);
@@ -156,12 +169,7 @@ void touch_editor_frame(bool back) {
         float best = 0;
         bool best_core = false;
         for (std::size_t i = 0; i < count; ++i) {
-            if (st.psp && input::touch::is_combo(static_cast<input::touch::PspElement>(i)) && placement(i) == normal(i))
-                continue;
-            if (st.adaptive && static_cast<A>(i) == A::LeftFire &&
-                (st.adaptive_mode != input::touch::AdaptiveMode::Quest ||
-                    st.preview != input::touch::AttackProfile::Bow))
-                continue;
+            if (!in_preview(i)) continue;
             const auto p = placed(i);
             const bool wide =
                 st.adaptive ? static_cast<A>(i) == A::ItemBar : !st.psp && static_cast<Element>(i) == Element::Swipe;
@@ -234,11 +242,18 @@ void touch_editor_frame(bool back) {
         if (const int delta = choice_row("##Weapon Preview", adaptive_profile_name(st.preview),
                 {false, {}, "Preview only. Does not change equipped gear or saved button positions."})) {
             using P = input::touch::AttackProfile;
-            constexpr P profiles[] = {P::LongSword, P::GreatSword, P::SwordAndShield, P::DualBlades, P::Hammer, P::Bow};
+            constexpr P profiles[] = {P::LongSword, P::GreatSword, P::SwordAndShield, P::DualBlades, P::Hammer,
+                P::HuntingHorn, P::Lance, P::Gunlance, P::SwitchAxe, P::LightBowgun, P::HeavyBowgun, P::Bow};
+            constexpr int profile_count = static_cast<int>(std::size(profiles));
             int selected = 0;
-            for (int i = 0; i < 6; ++i)
+            for (int i = 0; i < profile_count; ++i)
                 if (profiles[i] == st.preview) selected = i;
-            st.preview = profiles[cycle(selected, delta, 6)];
+            st.preview = profiles[cycle(selected, delta, profile_count)];
+            if (st.selected && !in_preview(*st.selected)) {
+                if (st.dragging) settings::save();
+                st.dragging = false;
+                st.selected.reset();
+            }
         }
     };
     bool done = back;

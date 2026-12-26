@@ -3,6 +3,8 @@
 // A distinct mobile layout: floating movement, a right-thumb action arc and
 // a HUD-linked item surface (a small strip when the HUD is absent). Only primitive safe-area geometry is shared with other
 // layouts; input ownership and the element list are independent.
+#include "game/control_context.hpp"
+#include "game/weapon_state.hpp"
 #include "input/touch_geometry.hpp"
 #include "input/adaptive_attack.hpp"
 #include <array>
@@ -11,8 +13,14 @@
 #include <optional>
 
 namespace mhp3rd::input::touch {
+using game::control_context::HubActions;
+using game::control_context::HubPrompt;
 enum class WeaponPosture : std::uint8_t { Unknown, Sheathed, Drawn };
-enum class AdaptiveMode : std::uint8_t { Quest, Hub, Interface };
+// Gestures is temporary and shares the player's interface button positions.
+enum class AdaptiveMode : std::uint8_t { Quest, Hub, Interface, Gestures };
+[[nodiscard]] constexpr bool uses_interface_layout(AdaptiveMode mode) {
+    return mode == AdaptiveMode::Interface || mode == AdaptiveMode::Gestures;
+}
 enum class AdaptiveElement : std::uint8_t {
     Stick,
     Attack,
@@ -30,6 +38,8 @@ enum class AdaptiveElement : std::uint8_t {
     LeftShoulder,
     InterfaceToggle,
     LeftFire,
+    Scope,
+    Reload,
     YakumoMenu,
     Count
 };
@@ -60,13 +70,18 @@ public:
     void set_bow_toggle(bool enabled);
     [[nodiscard]] bool bow_toggle_enabled() const;
     [[nodiscard]] bool bow_aiming() const;
-    [[nodiscard]] std::uint16_t sample_fire_buttons(bool advance);
+    [[nodiscard]] bool bowgun_aiming() const;
+    void set_bowgun_scope(bool active);
+    [[nodiscard]] bool bowgun_scoped() const;
+    [[nodiscard]] std::uint16_t sample_fire_buttons(bool advance, bool guard_ready = false);
     void set_compact(bool enabled);
     [[nodiscard]] bool compact() const;
     [[nodiscard]] bool commands_open() const;
     [[nodiscard]] AttackProfile weapon_profile() const;
-    [[nodiscard]] AttackDirection special_direction(std::uint64_t ms) const;
     void set_mode(AdaptiveMode mode);
+    void set_hub_actions(std::optional<HubActions> actions);
+    [[nodiscard]] HubPrompt hub_prompt() const;
+    [[nodiscard]] bool hub_destination() const;
     [[nodiscard]] AdaptiveMode mode() const;
     [[nodiscard]] bool take_interface_toggle();
     void set_layout(const AdaptiveLayout &layout, const Area &area, float scale);
@@ -80,12 +95,13 @@ public:
     [[nodiscard]] AttackProfile attack_profile() const;
     void set_available(std::optional<std::uint8_t> mask);
     [[nodiscard]] std::optional<std::uint8_t> available() const;
+    void set_combo_window(std::optional<game::weapon::ComboWindow> window);
+    [[nodiscard]] std::optional<SwipeChoices> swipes(AdaptiveElement element) const;
     [[nodiscard]] const AdaptiveLayout &layout() const;
     [[nodiscard]] const Area &area() const;
     [[nodiscard]] float scale() const;
     [[nodiscard]] const Placed &placed(AdaptiveElement element) const;
     [[nodiscard]] bool visible(AdaptiveElement element) const;
-    [[nodiscard]] bool quest_unavailable() const;
     void finger_down(std::uint64_t id, Point at, std::uint64_t ms);
     void finger_move(std::uint64_t id, Point at, std::uint64_t ms);
     void finger_up(std::uint64_t id, std::uint64_t ms, bool canceled = false);
@@ -127,11 +143,18 @@ private:
     void place_commands();
     enum class FirePhase : std::uint8_t { Idle, Held, Tap, Cancel };
     [[nodiscard]] bool bow_toggle_available() const;
+    [[nodiscard]] bool bowgun_toggle_available() const;
+    void stop_bowgun_aim();
+    [[nodiscard]] bool weapon_tap_ready(std::uint64_t ms) const;
     [[nodiscard]] std::uint16_t fire_buttons() const;
     void cancel_fire(bool leave_aim);
     bool bow_toggle_{true}, aiming_{}, fire_sampled_{}, fire_arc_{}, arc_sampled_{};
     FirePhase fire_phase_{};
     unsigned fire_reads_{};
+    bool scoped_{};
+    std::uint16_t weapon_tap_{};
+    unsigned weapon_reads_{};
+    unsigned guard_wait_{};
     bool compact_{true}, commands_{};
     std::uint16_t command_pulse_{};
     std::uint64_t command_released_{};
@@ -140,6 +163,7 @@ private:
     AdaptiveAttack special_;
     AdaptiveLayout layout_;
     AdaptiveMode mode_{AdaptiveMode::Quest};
+    std::optional<HubActions> hub_;
     WeaponPosture posture_{WeaponPosture::Unknown};
     bool interface_toggle_{};
     std::optional<Area> item_area_;
@@ -151,6 +175,7 @@ private:
     Point origin_{}, thumb_{}, camera_{};
     std::optional<std::uint8_t> available_;
     AdaptiveAttack attack_;
+    AdaptiveElement attack_element_{AdaptiveElement::Attack};
     AttackProfile profile_{AttackProfile::Off};
     bool menu_{}, dpad_toggle_{};
     int haptics_{};

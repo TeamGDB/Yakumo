@@ -14,7 +14,7 @@
   supplies separate real-game evidence. Public tests contain no game models,
   archives, saves or performance pass/fail thresholds.
 
-- **Adaptive touch input** (`mhp3rd_adaptive_attack_tests`, settings and renderer/touch UI suites) uses synthetic contacts and actual SDL fingers to check delayed primary selection, four directions, latched gestures, short-tap sampling, one-finger ownership, cancellation, invalid coordinates/timestamps, analog-only lateral output, independent settings/editor resets, layout cycling, weapon-change release and unsupported-weapon fallback. Separate Adaptive arrangement tests cover floating/fixed movement, D-pad hiding without movement loss, item tap/swipe/vertical-camera ownership, FIFO item selection through L + Square/Circle with a quest-rule edge-counting oracle, L preparation counted only on actual game reads, short and repeated taps, rapid swipe reversals/repeats, queue overflow/drain/wrap, release-before-use, kept-open selection without another preparation, pending-input cancellation, independent movement/R input, SDL-to-pad integration, overlapping-button priority, hidden-HUD fallback, moved-HUD cancellation, bounded contacts and short/long/canceled item releases. HUD geometry tests verify window-space mapping, letterboxing, Fill, scaling, offsets and clipping. No game data is used. Visual cap tests check neutral/off-centre starts, recognition feedback, all four directions, latched-direction consistency after reversal, pulse expiry and cancellation without changing PSP input. The touch UI suite captures a six-state selector reference sheet. First gameplay target is Long Sword: check attacks after drawing/sheathing, combos, scene changes, physical touch, menus and multiplayer. Check sideways fade slashes after an attack and the backward fade slash from idle; do not treat combo restrictions as failed gestures. On a physical device also move/scale the item HUD, test tap/swipe input at its new position, hide/show it, switch aspect ratios and verify the fallback and overlapping attack buttons. Synthetic tests do not certify the real quest HUD linkage or touch hardware. Long Sword main-selector availability has bounded transition/window and unknown-state coverage; other weapons retain ordinary fallback. Separate sprint/evade tests cover independent contacts, release, drift, posture changes and custom bindings. Sword and Shield tests cover Select spin, neutral-touch Circle during held movement and its release pulse, cancellation and movement restoration. Drawn SnS item taps and the separate sheath control are checked through the actual SDL pad path, including cancellation, pulse expiry, posture/weapon changes, custom bindings and one-item swipe behavior. Rendered geometry distinguishes the item symbol from sheathing. Shield tests cover larger hit targets, editor geometry, custom scaling, posture/context changes and upward motion retaining guard. Arrow geometry verifies external placement, unavailable-direction suppression, outline contrast and gold selection at low opacity. GS tests cover native kick, upward charge release before the hold threshold, captured guard, independent analog and guarded main input through SDL. Hammer/DB tests also cover unassigned gesture cancellation, captured charge drift and immediate release, sampleable mode taps, separate evade, native movement preservation, state-change cancellation and fixed gesture legends through real SDL/rendering. The six supported profiles have synthetic input coverage; new gameplay still requires device validation. Six deferred classes are checked for hidden Quest controls, rejected gestures, stale-input cancellation and retained village/interface navigation. UI tests exercise their warning and actual Close button. Ranged tests cover actual-read-counted L preparation, one-ammo-per-swipe, cancellation, coating taps, exclusion of attack/evade during selection, aim-camera ownership, moved-HUD independence, posture changes and custom bindings. SDL verifies supported equipment, Bow coating requests and deferred-class warnings; the shared equipment reader still recognizes all twelve identities. Drawer commands are tested for commit-on-release, cancellation and dragging away; hiding the item surface must leave Square reachable. Renderer captures distinguish item use from sheathing on the fallback strip.
+- **Adaptive touch input** (`mhp3rd_adaptive_attack_tests`, settings and renderer/touch UI suites) uses synthetic contacts and actual SDL fingers to check delayed primary selection, four directions, latched gestures, short-tap sampling, one-finger ownership, cancellation, invalid coordinates/timestamps, analog-only lateral output, independent settings/editor resets, layout cycling, weapon-change release and fallback when equipment is unknown. Separate Adaptive arrangement tests cover floating/fixed movement, D-pad hiding without movement loss, item tap/swipe/vertical-camera ownership, FIFO item selection through L + Square/Circle with a quest-rule edge-counting oracle, L preparation counted only on actual game reads, short and repeated taps, rapid swipe reversals/repeats, queue overflow/drain/wrap, release-before-use, kept-open selection without another preparation, pending-input cancellation, independent movement/R input, SDL-to-pad integration, overlapping-button priority, hidden-HUD fallback, moved-HUD cancellation, bounded contacts and short/long/canceled item releases. HUD geometry tests verify window-space mapping, letterboxing, Fill, scaling, offsets and clipping. No game data is used. Visual cap tests check neutral/off-centre starts, recognition feedback, all four directions, latched-direction consistency after reversal, pulse expiry and cancellation without changing PSP input. The touch UI suite captures a six-state selector reference sheet. First gameplay target is Long Sword: check attacks after drawing/sheathing, combos, scene changes, physical touch, menus and multiplayer. Check sideways fade slashes after an attack and the backward fade slash from idle; do not treat combo restrictions as failed gestures. On a physical device also move/scale the item HUD, test tap/swipe input at its new position, hide/show it, switch aspect ratios and verify the fallback and overlapping attack buttons. Synthetic tests do not certify the real quest HUD linkage or touch hardware. Long Sword main-selector availability has bounded transition/window and unknown-state coverage. Separate sprint/evade tests cover independent contacts, release, drift, posture changes and custom bindings. Sword and Shield tests cover Select spin, neutral-touch Circle during held movement and its release pulse, cancellation and movement restoration. Drawn SnS item taps and the separate sheath control are checked through the actual SDL pad path, including cancellation, pulse expiry, posture/weapon changes, custom bindings and one-item swipe behavior. Rendered geometry distinguishes the item symbol from sheathing. Shield tests cover larger hit targets, editor geometry, custom scaling, posture/context changes and upward motion retaining guard. Arrow geometry verifies external placement, unavailable-direction suppression, outline contrast and gold selection at low opacity. GS tests cover native kick, upward charge release before the hold threshold, captured guard, independent analog and guarded main input through SDL. Hammer/DB tests also cover unassigned gesture cancellation, captured charge drift and immediate release, sampleable mode taps, separate evade, native movement preservation, state-change cancellation and gesture hints through real SDL/rendering. All twelve profiles have synthetic input coverage. Gameplay still requires device validation. Ranged tests cover actual-read-counted L preparation, one-ammo-per-swipe, cancellation, coating taps, exclusion of attack/evade during selection, aim-camera ownership, moved-HUD independence, posture changes and custom bindings. SDL checks weapon selection and Bow coating requests. Drawer commands are tested for commit-on-release, cancellation and dragging away; hiding the item surface must leave Square reachable. Renderer captures distinguish item use from sheathing on the fallback strip.
 
 - **Equipped weapon state** (`mhp3rd_weapon_state_tests`, `mhp3rd_equipment_models_tests` and `mhp3rd_media_hle_tests`) checks all twelve storage kinds, equipment ID/class changes, unavailable and reloaded characters, exact/truncated memory ranges, read-only behavior and publication through original display flips. No game data is used. Actual weapon changes at the item box, scene transitions, multiplayer and Android gameplay remain manual checks; the separate validated quest-actor posture reader supplies drawn/sheathed state, and validated Long Sword follow-up windows.
 
@@ -606,6 +606,22 @@ mode transitions, queued-input cancellation and ordinary interface buttons.
 Settings and real renderer/UI tests exercise independent context layouts,
 manual interface override and editor profile selection.
 
+Check that a fresh configuration uses PSP buttons, then select Adaptive.
+In both the village and the hunter's home, check nearby interactions (○ for
+speech, □ for objects and doors). Check that the folded map at the home
+exit opens Select Destination (△) and the door still exits (□). Test both
+Gathering Hall entrances before and after unlocking online play. Expect only
+offline entry at first, then Wi-Fi at Interact (✕ online) and crossed-out
+Wi-Fi at Evade (□ offline). Check the hand and speech fallback with unknown
+prompt data and with `MHP3RD_ADAPTIVE_HUB_PROMPTS=0`. Verify manual
+**Interface / Auto** still works.
+
+At the hot spring, check that the spring icon (□) remains available while
+standing. Approach a visiting hunter from a Guild Card and move away.
+The speech bubble (○) should follow the game's talk prompt. Sit down and
+check △ ○ ✕ □ and D-pad gestures. Press □ to stand and verify that walking
+controls return without held input.
+
 On a device, check title/character selection, village walking, NPC conversations,
 Start, home storage, quest counter and Smithy, then quest Start and supplies.
 Finish a quest, navigate rewards and the save prompt, then repeat with Abandon.
@@ -620,7 +636,7 @@ Android touch, haptics and unrecorded game dialogs need manual verification.
 
 Run `python3 profiles/mhp3rd/tests/touch_icon_tests.py` to validate both public
 SVG manifests, deterministic runtime geometry, semantic colors and rejected
-unsupported geometry. `mhp3rd_adaptive_attack_tests` exercises the six supported weapon
+unsupported geometry. `mhp3rd_adaptive_attack_tests` exercises all twelve weapon
 profiles, charge/guard release, independent guard ownership, cancellation,
 compact command dismissal, utility pulses and portrait bounds. Renderer touch
 checks publish equipment through real SDL input and retain an in-backend weapon
@@ -645,7 +661,7 @@ not establish Android ergonomics or the game's animation acceptance timing.
 The adaptive input suite checks bounded padding for small controls, visible-button
 priority over a neighbour's padding, a single free-space camera owner, independent
 movement/attack contacts, reacquisition after release and item/aim camera arbitration.
-Touch UI checks cycle the six supported weapon previews without changing equipment or
+Touch UI checks cycle all twelve weapon previews without changing equipment or
 saved placements. They drag a control across the screen centre, verify that the
 panel stays fixed and ignores pointer input, and restore interactivity on release.
 Captures cover the single-piece D-pad (idle, held, diagonal and low opacity),
@@ -655,6 +671,16 @@ On a phone, check the smallest utility buttons, diagonal D-pad motion, two-thumb
 movement and combat, camera drags with a second finger, and editing underneath
 the panel. The synthetic suite does not validate physical comfort or Android
 multitouch delivery.
+
+### Adaptive combo directions
+
+For each weapon except Long Sword and Bow, check the main selector at rest,
+while moving, during a combo and in recovery. A confirmed unavailable flick
+must disappear and produce no attack. Uncertain directions must stay dimmed
+and usable. Repeat on both bowguns' left fire buttons and the guard controls
+for Sword and Shield, Lance and Gunlance. On Hunting Horn, check that both
+third-note flicks remain usable when the direction is uncertain. Compare
+with `MHP3RD_ADAPTIVE_COMBOS=0`. Verify timing on a device.
 
 ### Long Sword transition availability
 
@@ -667,8 +693,9 @@ window closure, release pulses, unknown fallback and unchanged other profiles.
 The real touch/UI suite publishes synthetic actor state through the weapon reader,
 checks SDL-to-pad gating, and captures Idle/Combo/Recovery/Unknown arrow states.
 
-On a device, test Long Sword idle then strike/thrust/back/side fades, recovery,
-evade, sheathe/draw, area changes and menus. Compare with
+On a device, draw Long Sword, hold the movement stick and tap to strike
+without stopping. Test thrust, backward fade from idle, side fades after a
+strike, recovery, evade, sheathe/draw, area changes and menus. Compare with
 `MHP3RD_ADAPTIVE_COMBOS=0`. Late input at both window edges and multiplayer remain
 manual requirements. Private frame recordings/replay stay outside Git.
 
@@ -718,12 +745,45 @@ On a device, compare horizontal sweeps with slight vertical drift, vertical
 sweeps, diagonals and charging; the automatic test does not certify touch feel.
 
 
-Deferred-weapon regression: equip Hunting Horn, Lance, Gunlance, Switch Axe,
-Light Bowgun and Heavy Bowgun with Adaptive selected. The warning must appear
-immediately when equipping each class in the village or equipment menu, before
-entering a quest. Its Close button must match Yakumo's gold menu buttons. Close
-it; same-class changes, loading gaps and entering a quest must not repeat it.
-In a quest, all touch controls must disappear. Verify village movement/NPC
-interaction and quest menus remain usable. Return to a supported weapon and
-check that movement/attacks restore without old held input. Verify PSP/Action
-and physical keyboard/gamepad control separately on the target device.
+## Adaptive weapon changes
+
+With Adaptive selected, equip each class in the village. No weapon warning
+should appear. Verify movement, NPC interaction and menus, then enter a quest.
+Draw the weapon and check the [default gestures](../profiles/mhp3rd/README.md#adaptive-weapon-gestures).
+Repeat after changing class and check that held inputs do not carry over.
+
+- Equip two Hunting Horns with different note orders. Check the center
+  glyph against the first note, right and down against the second, and up
+  and left against the third. Check colors on dimmed and selected arrows.
+- Play all three Hunting Horn notes. Compare a left flick with the upward
+  slam while moving. Perform and repeat for an encore.
+- Leave the movement stick centered and flick left and right with Dual Blades.
+  Check that the hunter attacks on the selected side without turning.
+- From Lance guard, flick left while moving to poke in place, then up from
+  rest to advance. Check both a short and a held counter.
+- Tap Gunlance **Reload** once from rest and again from guard. Check that
+  R stays held through a fresh ○ press when guard is ready. If guard is
+  unavailable until timeout, check that no late reload follows. Test charged
+  shell, quick reload with ○ after a shell and full burst after a slam.
+  Flick down on guard to keep guarding and down on the main selector for
+  Wyvern's Fire.
+- Morph Switch Axe and try the discharge sequence in sword mode.
+- On each bowgun, use Bowgun Quick Aim Type 2. In a fresh layout, check that
+  **Bowgun Scope** is hidden. Flick **Quick Aim** up with quick aim off.
+  The stick should stay visible in the scope. Test both a tap and an upward
+  flick to exit. Enable **Shown** for **Bowgun Scope** in the Quest layout
+  editor, reload the layout and verify the button stays visible. Tap it to
+  open and close the scope. Repeat both stick exits with the button enabled.
+  From quick aim, check that held R releases before the short R press.
+  Check scope with Type 1 and quick aim with Type 3.
+- Check **Reload** (△) on both bowguns with aim off, in quick aim and in the
+  native scope. Pan with a free finger and shoot with each fire button. Check
+  that opening the scope hides and blocks melee on both buttons. A downward
+  flick on either should do nothing. Check crouching
+  fire with Heavy Bowgun and confirm Light Bowgun has no left flick. Verify
+  that evade, item selection, ammo selection, weapon changes and menus clear
+  toggled aim. Switch back to Bow and check charging, Arc Shot and coating
+  selection. Compare held aim and drag with `MHP3RD_ADAPTIVE_BOW_TOGGLE=0`.
+
+Verify PSP/Action and physical keyboard/gamepad controls separately on the
+target device.

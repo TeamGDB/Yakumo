@@ -1,7 +1,9 @@
 # Adaptive touch controls
 
-Status: experimental. Six weapon profiles and forty-two original SVG glyphs
-are integrated; full weapon/device validation is still open.
+Adaptive is opt-in. PSP buttons remain the default on every platform.
+All twelve weapons have experimental quest controls and editor
+previews. Equipping any class leaves touch controls available without a warning.
+Gameplay and device validation is still in progress.
 
 The design goal is to adapt MHFU iOS's thumb-zone arrangement and contextual,
 weapon-specific action surfaces to Yakumo. Floating movement, the switchable
@@ -14,9 +16,9 @@ and public design references.
 
 | Context | Current arrangement |
 | --- | --- |
-| Village | Movement, sprint, camera, NPC/context Circle, Square with interaction-hand icon, optional D-pad and Commands. Ordinary X is hidden, including in older saved layouts. Deliberately rebound X entries are preserved. |
+| Village | Movement, sprint, camera, nearby interactions, optional D-pad and Commands. The same layout covers the hunter's home. |
 | Quest, weapon sheathed | Immediate draw/basic attack, separate sprint and evade buttons, accessible Circle fallback and item tap/swipe. |
-| Quest, weapon drawn | Weapon-specific main selector and special action, evade, item/sheath surface, R3 and camera. Unsupported weapons retain ordinary button input. |
+| Quest, weapon drawn | Weapon-specific main selector and special action, evade, item gestures, sheathe, R3 and camera. Ranged weapons also have an ammunition or coating selector. |
 | Interface | D-pad, four PSP face buttons, L/R paging and Commands. Combat gestures, item swipes and camera drags are disabled. Also used before a character is loaded, on quest rewards and on post-quest save prompts, including after Abandon. |
 
 Positions stay relative to the safe area. The user can independently edit Quest,
@@ -27,14 +29,30 @@ The context reader uses observed guest task/menu state. Weapon identity uses
 the equipped record, with a [local quest actor fallback](EQUIPMENT_MODS.md)
 when the character record is unavailable. The same actor supplies sheathed/drawn
 posture. If neither source is valid, ordinary Triangle and R remain available.
-A validated Long Sword transition reader now supplies main-selector follow-ups
-and their input-buffer windows. Other weapon combo state, nearby interaction
-prompts and Demon mode remain unverified. Quest rewards and post-Abandon save
+Quest rewards and post-Abandon save
 prompts are recognized by a separately validated result overlay, since their
 ordinary menu flags remain clear. Its header is checked only in the quest task;
 a stale or unrelated slot cannot override village walking. Unknown context has a safe
 Interface fallback and an explicit Interface/Auto override. Unknown posture
 retains the earlier attack behavior.
+
+## Village, home and hot spring
+
+The speech bubble sends Circle to talk to a nearby NPC. Object and door
+icons send Square. At doors that offer a choice of destination, tap the
+folded map to send Triangle.
+At either Gathering Hall entrance, only offline entry appears until online
+play unlocks. Then Wi-Fi at **Interact** sends Cross for online play and
+crossed-out Wi-Fi at **Evade** sends Square for offline play.
+
+At the hot spring, tap the spring icon (□) to sit. While standing, the
+speech bubble (○) appears only when someone is available to talk, including
+visiting hunters from Guild Cards. Sitting restores the standard △ ○ ✕ □
+buttons. Use the D-pad for gestures and press □ to stand up.
+
+Unknown prompts keep the hand and speech buttons. Set
+`MHP3RD_ADAPTIVE_HUB_PROMPTS=0` to restore these walking controls everywhere.
+**Commands → Interface / Auto** remains available for manual switching.
 
 ## Compact movement iteration
 
@@ -42,8 +60,8 @@ Sprint and evade are separate buttons in quests, including while the weapon is
 sheathed. Hold sprint for immediate R; press evade separately for X. Holding both
 sends R + X. Swiping off sprint only releases it and cannot turn into an evade.
 Each button releases independently, without a delayed gesture pulse. Existing
-placements and custom visibility/bindings are preserved. Village X stays hidden;
-interface X remains Cancel. There is no combined sprint/evade setting.
+placements and custom visibility/bindings are preserved. Interface X remains
+Cancel. There is no combined sprint/evade setting.
 
 A short free-space tap in village/quest sends native L to recenter the camera.
 Dragging still rotates it. Motion beyond the tap tolerance, even if it returns
@@ -74,11 +92,21 @@ that contact. These are Yakumo timing choices, not measured MHFU constants.
 Great Sword charge and Sword and Shield guard have immediate release semantics
 for held actions; the guard selector may recognize a later flick from a block.
 
-The [profile README](../profiles/mhp3rd/README.md#adaptive-touch-layout) lists the
-exact experimental PSP input maps. Long Sword lateral fade requires an earlier
-attack, as confirmed by the tester; it must not be forced from idle. The four
-newer weapon profiles need real-game verification. They are not claimed to
-reproduce every MHFU move or P3rd animation rule.
+The [profile README](../profiles/mhp3rd/README.md#adaptive-weapon-gestures)
+lists the PSP input for each gesture. The game decides which follow-ups are
+legal, which charge level applies and whether a weapon can change modes.
+
+## Combo direction hints
+
+For the ten weapons besides Long Sword and Bow, a bright arrow marks an
+available flick. A direction the game state rules out is hidden and blocked.
+If the state is inconclusive, the arrow is dimmed and the flick still works.
+These checks apply to the main selector, the **Left Fire Button** on both
+bowguns and guard flicks on Sword and Shield, Lance and Gunlance.
+
+`MHP3RD_ADAPTIVE_COMBOS=0` disables the availability checks for comparison.
+The editor always shows the assigned gestures. Bow keeps its upward melee
+and Arc Shot gestures. Long Sword uses the separate rules below.
 
 ## Long Sword combo availability
 
@@ -91,9 +119,7 @@ At idle, the normal main-selector actions remain available without side arrows.
 During an eligible combo window the corresponding directions appear, including
 side fades. Recovery, draw/sheath and evade transitions suppress main-selector
 input. Unknown metadata or unsupported predicates preserve ordinary gestures and
-show no speculative arrows. Great Sword, Hammer and Dual Blades instead show
-fixed gesture legends; these are not live combo availability.
-The separate special/guard control is unchanged.
+show no speculative arrows. Spirit attacks remain on the separate R control.
 
 Unavailable directional gestures are canceled without becoming Triangle or moving
 the analog stick. A canceled direction cannot activate when the window changes;
@@ -101,8 +127,7 @@ lift to start a new gesture. Held output and release pulses stop when their rout
 closes. Context, posture and weapon changes retain the existing release rules.
 The selector is dimmed when a verified state has no main action.
 
-`MHP3RD_ADAPTIVE_COMBOS=0` restores unrestricted gestures and removes availability
-arrows for comparison. The reader is bounded to 48 rows, validates code/layout,
+The Long Sword reader is bounded to 48 rows, validates code/layout,
 actor identity and all memory ranges, and writes no guest state. The initial
 manual recording covered Long Sword idle, normal attack, thrust, backward/side
 fades, evade and sheathe; unobserved states fail back to ordinary input. Full
@@ -137,7 +162,7 @@ also use an item on release. Explicit buttons win where areas overlap.
 
 An item tap sends ordinary Square: use while sheathed, sheathe while drawn.
 The exception is a confirmed drawn Sword and Shield: the tap sends native
-R + Square to use the item without sheathing. All six supported weapon layouts
+R + Square to use the item without sheathing. All twelve weapon layouts
 keep a separate Square/sheath button while drawn, using the existing editable
 Interact / Sheathe placement. Its icon is the sheathing symbol. Explicitly hidden
 or rebound placements remain respected; sheathed/unknown states use the item
@@ -166,9 +191,9 @@ layout editor use the same drawing routine.
 ## Visual assets
 
 - [Common glyph sources](images/adaptive-controls/README.md) and
-  [manifest](images/adaptive-controls/manifest.json): 24 original glyphs.
+  [manifest](images/adaptive-controls/manifest.json)
 - [Weapon glyph sources](images/adaptive-weapons/README.md) and
-  [manifest](images/adaptive-weapons/manifest.json): 18 weapon/action glyphs.
+  [manifest](images/adaptive-weapons/manifest.json)
 
 The original SVGs are the authoring sources. The offline stdlib-only tool
 `profiles/mhp3rd/tools/touch_icons.py` bakes both manifests into bounded constexpr
@@ -182,14 +207,12 @@ weapon/state readers retain neutral controls. Hammer's
 ordinary side input does not display a charged-spin symbol.
 
 The primary attack surface has a persistent inner cap, visually distinct from
-ordinary buttons. A chosen direction moves that cap. Direction hints are larger
-outlined chevrons outside the circle, with a gold, slightly larger selected hint;
-their minimum opacity keeps them readable without expanding the touch target.
-Long Sword uses verified availability; the other basic profiles use fixed gesture legends;
-unverified controls do not advertise combo routes. Sword and Shield's guard
-surface uses the same gesture presentation. Unsupported weapon profiles display
-ordinary Triangle/R controls rather than Long Sword/Spirit symbols. This changes
-presentation only; input mapping and saved placement are unchanged.
+ordinary buttons. A chosen direction moves that cap. Outlined chevrons outside
+the circle grow slightly when selected and turn gold unless they show a
+Hunting Horn note color. They do not expand the touch target.
+Sword and Shield, Lance and Gunlance use the same presentation for guard
+gestures. If the equipped weapon cannot be identified, the default controls
+show Triangle and R.
 
 All SVGs are independently constructed from simple geometry. Reference images
 were not traced/extracted into these assets. See [source provenance](SOURCE_PROVENANCE.md#adaptive-touch-controls)
@@ -199,8 +222,8 @@ for the original PR #342 prototype credit and implementation boundaries.
 
 The main selector sends Triangle on tap/hold, Triangle + Circle upward, Select
 rightward (native spin), and neutral-touch Circle downward (horizontal chain).
-The left flick retains Circle with the player's movement. The explicit forward
-shield-strike adapter in the mapping matrix still needs in-game verification.
+The left flick retains Circle with the player's movement. The forward shield
+strike still needs in-game verification.
 Only the downward action suppresses touch-stick output, including its 85 ms
 release pulse; it preserves the movement contact and restores its current value
 on expiry/cancellation. Physical keyboard/gamepad movement remains independent.
@@ -212,7 +235,7 @@ editor scaling and unchanged saved coordinates. Sprint, interface R and other
 weapons retain their existing sizes. A drawn SnS item tap supplies R + Square
 without requiring a second finger on guard; the separate sheath action sends Square.
 These mappings have synthetic coverage; gameplay timing and shield direction
-remain manual checks. Unknown SnS combo state does not invent availability arrows.
+remain manual checks.
 
 ## Great Sword layout
 
@@ -228,8 +251,7 @@ slap-window state is injected.
 The separate guard control sends R immediately and retains its finger outside
 the circle until lift/cancel. Guard plus a main tap can request native R + Triangle
 kick. Evade remains separate. The left-kick icon stays a neutral weapon symbol
-until a dedicated original glyph is available. Main arrows are fixed gesture
-legends, not a promise that the current animation accepts each action.
+until a dedicated original glyph is available.
 
 ## Hammer and Dual Blades layouts
 
@@ -241,8 +263,9 @@ and releases R immediately on lift, even after a short hold. Movement stays live
 so the game chooses the stationary or moving charge result. The separate evade
 button sends native X during charge; no duplicate upward evade is added.
 
-Dual Blades uses tap/hold Triangle, up for Triangle + Circle and sides for Circle
-(left also supplies left analog). Down is unassigned. The game itself selects
+Dual Blades uses tap/hold Triangle and up for Triangle + Circle. Flick left or
+right to attack on that side without steering the hunter with the movement
+stick. Down is unassigned. The game selects
 Normal, Demon or Archdemon actions from those requests; Yakumo does not infer
 mode from the last R press. Its separate R mode button is immediate and retains
 an 85 ms release pulse so a quick tap can be sampled by the native game tick.
@@ -251,45 +274,81 @@ Sprinting with sheathed weapons and custom secondary bindings remain ordinary
 buttons. Charge cancellation from an OS focus/touch loss only releases host
 input; it cannot guarantee which animation the game chooses on that release.
 
-External arrows for these two main selectors are fixed gesture legends, not
-live combo-window availability. No charge meter or active-Demon indicator is
-invented. Side-swing/double-slash icons remain neutral about charged spins and
-mode-specific follow-ups. All attack timing and resource gates belong to the
-game; one gesture requests one native input, not a timed automatic combo.
+The game controls charge levels, mode changes and resource costs. Each
+gesture requests one native input.
 
-## Supported weapons and deferred classes
+## Hunting Horn and Switch Axe
 
-Quest Adaptive layouts are available for Long Sword, Great Sword, Sword and
-Shield, Dual Blades, Hammer and Bow. Hunting Horn, Lance, Gunlance, Switch Axe,
-Light Bowgun and Heavy Bowgun are not supported yet. Their class names remain
-recognizable for the warning, but they have no gesture routes or weapon icons.
+The Hunting Horn selector shows the equipped horn's first note on the
+center glyph, the second on the right and down arrows, and the third on
+the up and left arrows. The colors stay visible during selection. Missing
+or invalid note data uses the ordinary legend. Tap for the first note or
+flick right for the second.
+For the third note, flick left for neutral Triangle + Circle or up for the
+forward slam. When only one variant is confirmed, the other stays dimmed
+and usable because the game alternates the two attacks. Flick down for the
+handle attack. Press R to perform, then press R again for an encore. The
+movement stick supplies the recital direction.
 
-Equipping a deferred class immediately opens a centered **Adaptive Controls**
-notice, including in the village or the native equipment menu. It identifies the
-weapon, explains that its Quest controls will be hidden, and offers a gold
-**Close** button matching Yakumo's menu. During quests, every Adaptive control is
-hidden, including movement, D-pad and Commands, and previous touch input is
-canceled. Dismissing the notice keeps it closed across scene transitions, brief
-loading gaps and same-class equipment changes. Changing to another deferred
-class shows a new notice. Village/NPC and native-interface controls remain
-usable. Switching to PSP/Action or a supported weapon restores those controls;
-physical keyboard/gamepad mappings are not disabled.
+Switch Axe uses a tap for Triangle, right for Circle, up for Select and down
+for Triangle + Circle. The game interprets each input in the current mode.
+For example, flick down in sword mode and tap repeatedly to continue a
+discharge. R requests a morph or reload according to the gauge.
 
-Bow retains charge/release, melee and the late arc-shot input. Its separate
-coating surface uses L + Triangle/Cross with the existing actual-read-counted
-lead-in. One swipe selects one entry; a tap requests attach/remove coating.
-Selection cannot interrupt an active charge. Custom bindings and hidden
-placements remain respected. See the aim-toggle behavior below.
+## Lance and Gunlance
 
-## Bow aim-toggle candidate
+Both guard controls hold R and allow a flick from guard.
 
-The combined charge/aim-stick experiment was reverted. Outside aim, Bow keeps
-hold/release Triangle. An upward flick sends Circle; downward flicks are
-unassigned. Applying coating stays on the separate coating control. After
-holding to charge, an upward flick adds Circle while
-preserving Triangle for native Arc Shot; it does not discharge the charge first.
-The game decides the required charge level and action availability. The secondary scope button now toggles aim
-on a deliberate tap; entering aim holds R without charging or owning the camera.
+- **Lance** uses tap for a mid thrust, up for a high thrust, right for a sweep
+  and down for the charge. Flick left from guard for a stationary poke or
+  up for a guard advance. Both send R + Triangle, with neutral or forward
+  movement respectively. Flick right for R + Circle and hold to counter.
+- **Gunlance** uses tap for Triangle, up for a rising slash, right for Circle
+  and down for Wyvern's Fire. Circle can shell, quick reload after a shell or
+  fire a full burst after a slam. Flick left from guard for R + Triangle.
+  Tap **Reload** once. Yakumo holds R briefly and adds a fresh Circle press
+  when guard is ready. If guard takes too long, the request expires without
+  retrying. A downward guard flick keeps guarding.
+
+## Bowguns and ammunition
+
+With either bowgun drawn, tap **Quick Aim** to toggle held R and drag free
+screen space to pan. With quick aim off, flick the stick up to open the
+scope. The stick stays visible while scoped. Tap it or flick up to exit.
+
+The separate **Bowgun Scope** button is hidden by default. The Quest layout
+editor preserves a saved **Shown** setting. Enable it to open or close the
+scope with a tap. If quick aim is active, the button releases R before
+sending a short R press.
+
+Use [Bowgun Quick Aim Type 2](https://www.capcom.co.jp/support/faq/platform_psp_mhp3rd_038073.html)
+for both modes. Type 1 uses R for the scope and L plus the D-pad for
+quick aim. Type 3 only offers quick aim.
+
+In quick aim or the game's scope, the **Left Fire Button** duplicates the main
+selector. Tap either to fire (Circle). Flick up for melee (Select) when
+available. Opening the scope blocks melee on both buttons. Heavy Bowgun
+also uses left for crouching fire (Triangle + Circle). Hold to keep
+firing when the game allows it. The separate **Reload** button sends Triangle
+with or without aim, including through the scope. Downward flicks on either
+fire control are unassigned.
+
+Evading, using the item or ammo controls, changing weapons or leaving
+combat clears the bowgun aim toggle. `MHP3RD_ADAPTIVE_BOW_TOGGLE=0` restores
+held R and dragging the special button to aim.
+
+With any drawn ranged weapon, swipe the ammunition or coating control left
+for L + Triangle or right for L + Cross. One contact selects one entry.
+The lead-in counts actual game pad reads. Selection cannot interrupt a
+charge or shot. Only Bow uses a tap here to attach or remove a coating.
+
+## Bow aim toggle
+
+Outside aim, hold Triangle to charge and release to shoot. A quick upward
+flick sends Circle for melee. Swiping up during a charge adds Circle while
+preserving Triangle for Arc Shot. Downward flicks are unassigned.
+The game decides the required charge level. Tap the scope button to enter
+aim, which holds R without charging or taking control of the camera.
 Free screen drags remain camera motion, including while the other hand fires.
 
 During aim the main selector becomes a charge/fire stick. An editable
@@ -306,12 +365,11 @@ Both surfaces share one owner: another finger cannot release or repeat the first
 finger's shot. Fire contacts never become camera or melee gestures. Free-space
 taps do not send L recentering while aiming. Tap the scope button again to exit.
 
-The left duplicate is shown only while aiming with a drawn Bow and standard
-main/secondary bindings. Its position, size and visibility are editable in the
+Bow shows the left duplicate while aiming with standard main and secondary
+bindings. Its position, size and visibility are editable in the
 Quest layout with Weapon Preview set to Bow. Existing placements are preserved.
 A custom main or secondary binding keeps the previous ordinary/gesture behavior.
 `MHP3RD_ADAPTIVE_BOW_TOGGLE=0` restores the previous held-R comparison layout.
-Bowgun Adaptive layouts are deferred.
 
 Exit during charge, canceled touch, Evade and host-menu entry retain Triangle
 while requesting native X cancellation for three guest reads, then release it.
@@ -356,7 +414,7 @@ motion or take over when the first lifts; lift and touch again to acquire it.
 Vertical item swipes yield to an existing camera/aim owner without using an
 item. Movement, attack and secondary controls retain their independent owners.
 
-In the Quest layout editor, **Weapon Preview** cycles the six supported weapons without
+In the Quest layout editor, **Weapon Preview** cycles all twelve weapons without
 changing equipment or saved placements. Selecting an attack/special control
 shows its current gesture guide. Preview arrows are fixed mapping legends,
 not claims of live combo availability. Village and Interface previews stay
@@ -381,13 +439,12 @@ haptics, ergonomics or gameplay. Native changed-line coverage is not measured by
 the Windows test build. See [TESTING.md](TESTING.md) for automated contracts and
 manual verification scenarios.
 
-The next implementation steps are:
+## Further checks
 
-1. Verify the six supported profiles in quests, including hold/release,
-   guard/item interactions and multiplayer. Preserve working Long Sword gestures.
-2. Extend verified transition reading to the other weapon profiles and trace
-   interaction prompts. Do not infer availability from recent touch history.
-3. Add truthful context icons and only the legal direction hints. Keep a
+1. Verify all twelve profiles in quests, including hold/release, guard/item
+   interactions, Long Sword attacks while moving and multiplayer.
+2. Verify uncertain directions against each weapon's in-game transitions.
+3. Check context icons and interaction prompts. Keep a
    reachable Circle fallback until prompt detection covers all interactions.
 4. Verify ranged aim/fire ownership and ammunition on actual devices. Keep
    Switch Axe and Hunting Horn adaptations specific to P3rd, not FU mechanics.

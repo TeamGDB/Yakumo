@@ -2,6 +2,7 @@
 
 #include "mhp3rd_profile.hpp"
 
+#include "psprecomp/function_registration.hpp"
 #include "psprecomp/runtime.hpp"
 
 namespace mhp3rd {
@@ -12,6 +13,11 @@ namespace mhp3rd {
 // next to the executable. With MHP3RD_DUMP_OVERLAYS set, an unknown overlay is
 // written out instead so it can be recompiled.
 void install_overlay_support(psprecomp::Runtime &runtime);
+
+void observe_overlay_registration(
+    psprecomp::Runtime &runtime, std::uint32_t address, psprecomp::RegisteredFunction function, std::string_view name);
+// Only the most recent guest controller read may select a side.
+void sample_dual_blades_left(psprecomp::Runtime &runtime, bool active);
 
 // Drops the corpus of any slot whose contents no longer match it. The guest
 // flushes the instruction cache right after loading an overlay, which is when

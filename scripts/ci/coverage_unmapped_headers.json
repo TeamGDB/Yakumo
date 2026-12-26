@@ -44,8 +44,8 @@
     "reason": "Reviewed comments and function declarations only; the change documents the shared PSP and Action editor. No executable body is exempted. Editor implementations and renderer/UI regression tests remain subject to the normal diff gate."
   },
   "profiles/mhp3rd/host/ui/touch_overlay.hpp": {
-    "sha256": "ae5d6037cd35c2767930c3d9273196f19564105cedc0caeb71ed9d6da90f87e8",
-    "reason": "Reviewed aggregate direction-mask field only; no executable body is exempted. Action and PSP D-pad drawing is exercised by renderer/touch UI tests and remains subject to the normal diff gate. Live Long Sword availability, bounded transition parsing, window boundaries, cancellation, unknown fallback and real SDL/arrow rendering have synthetic regressions."
+    "sha256": "02f86c732992c0d100a8e31425a53e950553d7e138fff36de80901215932e4a6",
+    "reason": "Reviewed the PSP symbol declaration and new context, swipe and note fields. Touch controls and renderer tests exercise the measured implementations for prompts, uncertain directions and horn colors."
   },
   "profiles/mhp3rd/host/ui/layered_armor_screen.hpp": {
     "sha256": "61a2f0c3478ed10402ca8a33e514affb10a7036eb4dd97755041e5c970645721",
@@ -68,8 +68,8 @@
     "reason": "Reviewed documentation-only additions for physical scancodes and owned window lifecycle commands. Parsing, input/release behavior and rejection cases are tested in the out-of-line implementation; no executable header body changed."
   },
   "profiles/mhp3rd/host/gpu/vulkan_renderer.hpp": {
-    "sha256": "aaaf204f70b1f6aeebe90463703d18109dbe77b7730019c2115a24e8c39301b8",
-    "reason": "The new private submit_prepared method is a declaration only. Actor shadow pixel tests exercise prepared draws and ordinary rendering through the public renderer. Renderer and UI tests cover compatibility, interpolation, presentation and touch accessors."
+    "sha256": "c80552f6927049194ac4ea51a1468356f70319251cc485e9856e2be2d00f3e90",
+    "reason": "The new PadState member carries the side of a Dual Blades gesture. It is an aggregate field only. SDL tests cover neutral movement, left and right selection and cancellation."
   },
   "profiles/mhp3rd/host/gpu/texture_pack_import.hpp": {
     "sha256": "238e36ba2e5b2ce197d432c60bf80cde774e28d3f4eb8bcb3eb80412eab41b5a",
@@ -144,8 +144,8 @@
     "reason": "Reviewed declarations, enums and aggregate defaults only; read-only context parsing and refresh implementations remain subject to the normal diff gate and synthetic guest-memory regressions."
   },
   "profiles/mhp3rd/host/ui/touch_icons_data.hpp": {
-    "sha256": "a12ca7e4f0cb76bdf67348bc6a8cb1693eddf56e9ef949694c970c0f42519e64",
-    "reason": "Reviewed generated declarations and constexpr geometry tables baked only from the original public SVG icon manifests; no executable function body is exempted. Deterministic regeneration and input validation are checked by the public asset suite; drawing code remains subject to the normal diff gate and renderer tests."
+    "sha256": "49d914effe2251221e0a97315e9ca9f2fe4c39a5b9e11ad95784929ee9798ce6",
+    "reason": "The updated generated header contains constant SVG geometry and lookup tables. The icon generator checks reproducibility, and renderer tests exercise weapon and action glyphs in the measured drawing code."
   },
   "profiles/mhp3rd/host/ui/controllers_screen.hpp": {
     "sha256": "95384360d261fd72262b2045461788da0e63f53a92bc058856a6dd69a31668e7",
@@ -174,5 +174,9 @@
   "profiles/mhp3rd/host/ui/combat_overlay.hpp": {
     "sha256": "9b748b12e78971b6131a552e20ee04aaae1019a0f22200aa1166ea5fc5b90549",
     "reason": "Reviewed function declarations and comments only; no executable body is exempted. Overlay rendering, menu choices, layout editing, scale, dragging, resets and closing are tested through real SDL/ImGui; executable implementation and inline layout geometry retain the normal diff gate."
+  },
+  "profiles/mhp3rd/host/overlays.hpp": {
+    "sha256": "98f80fdaa42b8649056dadcd758125a80a408d60e58be667a4ba0c4ea98dcb36",
+    "reason": "Only includes and two function declarations were added. Synthetic tests exercise the measured overlay registration and side selection implementations, including caller validation, release, replacement and unload."
   }
 }

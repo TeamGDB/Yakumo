@@ -13,6 +13,7 @@
 #include "game/control_context.hpp"
 #include "game/layered_armor.hpp"
 #include "game/damage_hook.hpp"
+#include "overlays.hpp"
 #include "game/damage_numbers.hpp"
 #include "ui/combat_overlay.hpp"
 #include "ui/combat_overlay_layout.hpp"
@@ -80,7 +81,8 @@
 
 namespace {
 using namespace mhp3rd;
-void touch_context(game::control_context::Scene scene, bool interface_open = false, bool results = false) {
+void touch_context(
+    game::control_context::Scene scene, bool interface_open = false, bool results = false, bool soaking = false) {
     game::BufferRam ram(0x08800000u, 0x03800000u);
     if (scene != game::control_context::Scene::Unknown) {
         constexpr auto slot = 0x0A05E600u;
@@ -92,6 +94,25 @@ void touch_context(game::control_context::Scene scene, bool interface_open = fal
         ram.store32(0x0A25DD2Cu, interface_open ? 12u : 0u);
         ram.store32(0x09FF53B0u, 0x09FF53B4u);
         ram.store8(0x09FF53B8u, interface_open ? 1u : 0u);
+        if (scene == game::control_context::Scene::Hub) {
+            // Local hunter at the Gathering Hall entrance or seated in the hot spring.
+            constexpr auto actor = 0x09004000u, target = 0x09006000u;
+            ram.store32(0x08AB3640u, 0x09000000u);
+            ram.store16(0x09000984u, 1);
+            ram.store32(0x09FBE794u, 0x09002000u);
+            ram.store32(0x09002008u, actor);
+            ram.store32(actor, 0x0896FBC8u);
+            ram.store32(actor + 4u, 1);
+            ram.store8(actor + 0x1422u, 1);
+            ram.store32(actor + 0x518u, target);
+            ram.store16(target + 2u, soaking ? 16u : 1u);
+            if (soaking) {
+                ram.store8(actor + 0x18Cu, 14);
+                ram.store8(actor + 0x18Du, 21);
+            }
+            ram.store16(0x0A18411Cu, 1);
+            ram.store8(0x0A18411Eu, 3);
+        }
         if (results) {
             constexpr auto result = 0x0A1BB000u;
             ram.store32(result, 0x336F574Du);
@@ -3918,6 +3939,22 @@ void touch_editor_contracts(gpu::VulkanRenderer &renderer, const std::filesystem
         expect(player.touch_adaptive == preview_layout &&
                 renderer.adaptive_touch_controls().weapon_profile() == live_profile,
             "weapon preview never changes equipped weapon or saved placements");
+        if (weapon == 8) { // Nine steps from the empty fixture's Long Sword preview to Light Bowgun.
+            constexpr auto scope = input::touch::AdaptiveElement::Scope;
+            const auto at = renderer.adaptive_touch_controls().placed(scope).centre;
+            expect(!player.touch_adaptive.at(scope).shown, "the separate scope starts hidden in the editor");
+            ImGui::GetIO().AddMousePosEvent(at.x, at.y);
+            frame();
+            ImGui::GetIO().AddMouseButtonEvent(0, true);
+            frame();
+            ImGui::GetIO().AddMouseButtonEvent(0, false);
+            frame();
+            activate("Shown");
+            expect(player.touch_adaptive.at(scope).shown, "the hidden scope remains selectable in a bowgun preview");
+            activate("Reset this element");
+            expect(player.touch_adaptive == preview_layout, "resetting the scope restores the one-stick default");
+            activate("Choose another");
+        }
     }
     const auto adaptive_attack =
         renderer.adaptive_touch_controls().placed(input::touch::AdaptiveElement::Attack).centre;
@@ -4348,6 +4385,24 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
             finger(SDL_EVENT_FINGER_UP, 185, guard);
             expect(renderer.pad().buttons == 0, "SDL GS guard releases immediately");
         }
+        if (kind == 16) {
+            const auto movement = renderer.adaptive_touch_controls().placed(input::touch::AdaptiveElement::Stick);
+            finger(SDL_EVENT_FINGER_DOWN, 181, movement.centre);
+            finger(SDL_EVENT_FINGER_MOTION, 181, {movement.centre.x, movement.centre.y - movement.radius});
+            for (float dx : {-100.f, 100.f}) {
+                const auto swipe = SDL_GetTicksNS();
+                finger(SDL_EVENT_FINGER_DOWN, 180, adaptive_at, false, swipe - SDL_MS_TO_NS(5));
+                finger(SDL_EVENT_FINGER_MOTION, 180, {adaptive_at.x + dx, adaptive_at.y}, true, swipe);
+                const auto pad = renderer.pad();
+                expect(pad.buttons == 0x2000 && pad.analog_x == 128 && pad.analog_y == 128 &&
+                        pad.dual_blades_left == (dx < 0),
+                    "both Dual Blades swipes select a side without steering the hunter");
+                finger(SDL_EVENT_FINGER_CANCELED, 180, adaptive_at);
+                expect(!renderer.pad().dual_blades_left && !renderer.pad().buttons && renderer.pad().analog_y < 128,
+                    "canceling a Dual Blades swipe restores the held movement stick");
+            }
+            finger(SDL_EVENT_FINGER_CANCELED, 181, movement.centre);
+        }
         if (kind == 7 || kind == 16) {
             finger(SDL_EVENT_FINGER_DOWN, 180, adaptive_at);
             finger(SDL_EVENT_FINGER_MOTION, 180, {adaptive_at.x, adaptive_at.y + 100});
@@ -4413,7 +4468,7 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
         draw_overlay();
     }
     equipment.store32(0x0A05E600u, 0x336F574Du);
-    for (const auto kind : {5, 6, 7, 12, 15, 16}) {
+    for (const auto kind : {5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17}) {
         equipment.store8(game::kCharacter + game::kCharacterWeapon + 1, kind);
         game::weapon::refresh(equipment);
         renderer.pump_events();
@@ -4423,18 +4478,39 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
         const auto sheath = renderer.adaptive_touch_controls().placed(input::touch::AdaptiveElement::Interact).centre;
         finger(SDL_EVENT_FINGER_DOWN, 186, sheath);
         expect(renderer.pad().buttons == 0x8000,
-            "dedicated sheath reaches the game as plain Square for all six supported weapons");
+            "dedicated sheath reaches the game as plain Square for all twelve weapons");
         finger(SDL_EVENT_FINGER_UP, 186, sheath);
         expect(renderer.pad().buttons == 0, "dedicated sheath releases through SDL without a queued item action");
     }
-    for (const auto &[kind, profile] : {std::pair{15, input::touch::AttackProfile::Bow}}) {
+    // Send the pair together, as for the swipes above. A slow host must not turn
+    // a synthetic tap into a 110 ms hold that releases without a shot.
+    const auto tap_attack = [&](std::uint64_t id) {
+        const auto up = SDL_GetTicksNS();
+        finger(SDL_EVENT_FINGER_DOWN, id, adaptive_at, false, up - SDL_MS_TO_NS(5));
+        finger(SDL_EVENT_FINGER_UP, id, adaptive_at, true, up);
+    };
+    const auto tap_weapon_button = [&](input::touch::AdaptiveElement button,
+                                       std::initializer_list<std::uint16_t> samples) {
+        const auto &controls = renderer.adaptive_touch_controls();
+        expect(controls.visible(button), "dedicated weapon button is available");
+        const auto centre = controls.placed(button).centre;
+        finger(SDL_EVENT_FINGER_DOWN, 197, centre);
+        finger(SDL_EVENT_FINGER_UP, 197, centre);
+        for (const auto buttons : samples) {
+            renderer.sample_pad();
+            expect(renderer.pad().buttons == buttons, "weapon tap produces the expected native samples and release");
+        }
+    };
+    for (const auto &[kind, profile] : {std::pair{17, input::touch::AttackProfile::HuntingHorn},
+             {8, input::touch::AttackProfile::Lance}, {14, input::touch::AttackProfile::Gunlance},
+             {13, input::touch::AttackProfile::SwitchAxe}, {11, input::touch::AttackProfile::LightBowgun},
+             {9, input::touch::AttackProfile::HeavyBowgun}, {15, input::touch::AttackProfile::Bow}}) {
         equipment.store8(game::kCharacter + game::kCharacterWeapon + 1, kind);
         game::weapon::refresh(equipment);
         renderer.pump_events();
         expect(renderer.adaptive_touch_controls().attack_profile() == profile,
-            "Bow selects its supported Adaptive profile");
-        finger(SDL_EVENT_FINGER_DOWN, 187, adaptive_at);
-        finger(SDL_EVENT_FINGER_UP, 187, adaptive_at);
+            "the equipped weapon selects its own Adaptive profile");
+        tap_attack(187);
         expect(renderer.pad().buttons == (kind == 11 || kind == 9 ? 0x2000 : 0x1000),
             "SDL primary tap reaches native shot or melee/charge request");
         SDL_Delay(90);
@@ -4528,6 +4604,67 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
                     renderer.pad().buttons == 0,
                 "the next active quest restores clean combat controls");
         }
+        if (kind == 14) {
+            using E = input::touch::AdaptiveElement;
+            expect(!renderer.adaptive_touch_controls().visible(E::Scope), "Gunlance has no scope");
+            tap_weapon_button(E::Reload, {0x200, 0x200});
+            for (int sample = 0; sample < 15; ++sample) {
+                renderer.sample_pad();
+                expect(!(renderer.pad().buttons & 0x2000u), "an unconfirmed guard cannot fire a shell");
+            }
+            expect(renderer.pad().buttons == 0, "an unconfirmed guard times out");
+        }
+        if (kind == 11 || kind == 9) {
+            using E = input::touch::AdaptiveElement;
+            const auto &controls = renderer.adaptive_touch_controls();
+            const auto previous_type = equipment.load8(0x09100062u);
+            const auto previous_flags = equipment.load32(0x09100BB0u);
+            equipment.store8(0x09100062u, static_cast<std::uint8_t>(kind - 5));
+            tap_weapon_button(E::Reload, {0x1000, 0x1000, 0});
+            expect(!controls.visible(E::Scope) && controls.visible(E::Special),
+                "the default bowgun layout has a single aim control");
+            const auto aim = controls.placed(E::Special).centre;
+            finger(SDL_EVENT_FINGER_DOWN, 190, aim, false);
+            finger(SDL_EVENT_FINGER_MOTION, 190, {aim.x, aim.y - 80}, false);
+            finger(SDL_EVENT_FINGER_UP, 190, {aim.x, aim.y - 80});
+            for (int n = 0; n < 3; ++n) {
+                renderer.sample_pad();
+                expect(renderer.pad().buttons == (n < 2 ? 0x200 : 0), "upward aim flick sends a short R press");
+            }
+            expect(!controls.bowgun_scoped() && !controls.bowgun_aiming(), "the flick waits for the game's scope flag");
+            equipment.store32(0x09100BB0u, previous_flags | 0x1000u);
+            game::weapon::refresh(equipment);
+            renderer.pump_events();
+            expect(controls.bowgun_scoped() && controls.visible(E::LeftFire) && controls.visible(E::Special) &&
+                    !controls.visible(E::Scope),
+                "the native scope exposes the second trigger and retains a single aim control");
+            draw_overlay();
+            tap_weapon_button(E::Reload, {0x1000, 0x1000, 0});
+            tap_weapon_button(E::Special, {0x200, 0x200, 0});
+            expect(controls.bowgun_scoped() && !controls.bowgun_aiming(), "tapping to exit scope never latches R");
+            equipment.store32(0x09100BB0u, previous_flags);
+            game::weapon::refresh(equipment);
+            renderer.pump_events();
+            expect(!controls.bowgun_scoped() && !controls.visible(E::LeftFire) && controls.visible(E::Special),
+                "leaving the native scope keeps the aim stick and hides the duplicate trigger");
+            finger(SDL_EVENT_FINGER_DOWN, 190, aim);
+            finger(SDL_EVENT_FINGER_UP, 190, aim);
+            expect(controls.bowgun_aiming() && renderer.pad().buttons == 0x200, "SDL bowgun quick aim holds R");
+            const auto left = controls.placed(E::LeftFire).centre;
+            const auto swipe = SDL_GetTicksNS();
+            finger(SDL_EVENT_FINGER_DOWN, 191, left, false, swipe - SDL_MS_TO_NS(5));
+            finger(SDL_EVENT_FINGER_MOTION, 191, {left.x, left.y + 80}, true, swipe);
+            expect(renderer.pad().buttons == 0x200, "left trigger flick down no longer reloads");
+            finger(SDL_EVENT_FINGER_CANCELED, 191, left);
+            tap_weapon_button(E::Reload, {0x1200, 0x1200, 0x200});
+            tap_attack(191);
+            expect(renderer.pad().buttons == 0x2200, "main trigger fires Circle while aiming");
+            finger(SDL_EVENT_FINGER_DOWN, 190, aim);
+            finger(SDL_EVENT_FINGER_UP, 190, aim);
+            expect(renderer.pad().buttons == 0, "leaving aim clears the trigger and R");
+            equipment.store8(0x09100062u, previous_type);
+            game::weapon::refresh(equipment);
+        }
         if (kind == 11 || kind == 9 || kind == 15) {
             const auto ammo =
                 renderer.adaptive_touch_controls().placed(input::touch::AdaptiveElement::Alternate).centre;
@@ -4548,109 +4685,13 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
             expect(renderer.pad().buttons == 0, "SDL ammo gesture releases without firing or rolling");
         }
     }
-    {
-        ScriptedUiMouse notice_mouse(renderer.window());
-        const auto notice_frame = [&] {
-            notice_mouse.prepare_frame();
-            ui::draw_over_game();
-            renderer.present_ui(true);
-        };
-        for (const auto kind : {17, 8, 14, 13, 11, 9}) {
-            // Equipment can change in the village or its native equipment menu.
-            touch_context(game::control_context::Scene::Hub, kind == 8 || kind == 13 || kind == 9);
-            equipment.store8(game::kCharacter + game::kCharacterWeapon + 1, kind);
-            game::weapon::refresh(equipment);
-            renderer.pump_events();
-            expect(!renderer.adaptive_touch_controls().quest_unavailable(),
-                "equipping a deferred weapon retains village and equipment-menu touch layouts");
-            notice_frame();
-            notice_frame();
-            auto *window = ImGui::FindWindowByName("##adaptive_weapon_notice");
-            expect(window && window->Active, "equipping a deferred weapon warns before entering a quest");
-            if (window && window->Active) {
-                const bool gold = std::any_of(window->DrawList->VtxBuffer.begin(), window->DrawList->VtxBuffer.end(),
-                    [](const ImDrawVert &vertex) {
-                        return vertex.col == ui::colors::kAccent || vertex.col == ui::colors::kAccentBright;
-                    });
-                expect(gold, "the actual Close button uses Yakumo gold instead of the default blue");
-                const ImVec2 close_at{window->Pos.x + window->Size.x * .5f,
-                    window->DC.CursorPosPrevLine.y + ui::Layer::get().font_size() * 1.1f};
-                notice_mouse.move(close_at);
-                notice_frame();
-                if (kind == 17) {
-                    renderer.capture_window(std::filesystem::temp_directory_path() / "adaptive-weapon-notice.bmp");
-                    notice_frame();
-                }
-                notice_mouse.button(true);
-                notice_frame();
-                notice_mouse.button(false);
-                notice_frame();
-                const int last = window->LastFrameActive;
-                notice_frame();
-                notice_frame();
-                expect(window->LastFrameActive == last,
-                    "the actual Close button dismisses the equipment notice without reopening");
-                equipment.store16(game::kCharacter + game::kCharacterWeapon + 2, 8);
-                game::weapon::refresh(equipment);
-                renderer.pump_events();
-                notice_frame();
-                expect(window->LastFrameActive == last, "same-class equipment changes do not spam the warning");
-                // Missing equipment while loading must not re-arm a dismissed class.
-                equipment.store8(game::kCharacter + game::kCharacterWeapon + 1, 10);
-                game::weapon::refresh(equipment);
-                renderer.pump_events();
-                notice_frame();
-                equipment.store8(game::kCharacter + game::kCharacterWeapon + 1, kind);
-                game::weapon::refresh(equipment);
-                renderer.pump_events();
-                notice_frame();
-                expect(window->LastFrameActive == last,
-                    "temporary equipment unavailability cannot repeat the same warning");
-            }
-            const int dismissed = window ? window->LastFrameActive : -1;
-            touch_context(game::control_context::Scene::Hub);
-            renderer.pump_events();
-            notice_frame();
-            expect(renderer.adaptive_touch_controls().visible(input::touch::AdaptiveElement::Stick),
-                "closing the equipment notice restores village movement");
-            touch_context(game::control_context::Scene::Quest);
-            renderer.pump_events();
-            const auto &controls = renderer.adaptive_touch_controls();
-            expect(controls.quest_unavailable(), "deferred equipment disables Adaptive Quest input");
-            for (std::size_t i = 0; i < input::touch::kAdaptiveElements; ++i)
-                expect(!controls.visible(static_cast<input::touch::AdaptiveElement>(i)),
-                    "deferred Quest equipment has no visible touch elements");
-            finger(SDL_EVENT_FINGER_DOWN, 194, adaptive_at);
-            finger(SDL_EVENT_FINGER_UP, 194, adaptive_at);
-            expect(renderer.pad().buttons == 0, "invisible deferred controls cannot send attacks");
-            notice_frame();
-            notice_frame();
-            expect(!window || window->LastFrameActive == dismissed,
-                "entering a quest cannot repeat an already dismissed equipment warning");
-            touch_context(game::control_context::Scene::Quest, true);
-            renderer.pump_events();
-            notice_frame();
-            expect(!renderer.adaptive_touch_controls().quest_unavailable() &&
-                    renderer.adaptive_touch_controls().visible(input::touch::AdaptiveElement::DPad),
-                "unsupported weapons keep usable touch navigation in native quest interfaces");
-            touch_context(game::control_context::Scene::Quest);
-            renderer.pump_events();
-        }
-        equipment.store8(game::kCharacter + game::kCharacterWeapon + 1, 12);
-        game::weapon::refresh(equipment);
-        renderer.pump_events();
-        notice_frame();
-        expect(!renderer.adaptive_touch_controls().quest_unavailable() &&
-                renderer.adaptive_touch_controls().visible(input::touch::AdaptiveElement::Attack),
-            "returning to Long Sword restores the supported layout");
-    }
     equipment.store32(0x0A05E600u, 0u);
     equipment.store8(game::kCharacter + game::kCharacterWeapon + 1, 10);
     game::weapon::refresh(equipment);
     finger(SDL_EVENT_FINGER_DOWN, 81, adaptive_at);
     expect(renderer.adaptive_touch_controls().attack_profile() == input::touch::AttackProfile::Off &&
             (renderer.pad().buttons & 0x1000) != 0,
-        "unsupported classes retain immediate ordinary button controls");
+        "missing weapon data retains immediate ordinary button controls");
     finger(SDL_EVENT_FINGER_UP, 81, adaptive_at);
 
     // Publish synthetic live action-table facts through the real reader/renderer.
@@ -4689,6 +4730,25 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
     finger(SDL_EVENT_FINGER_MOTION, 182, {adaptive_at.x, adaptive_at.y - 80});
     expect(renderer.pad().buttons == 0x2000, "available SDL thrust retains original Circle input");
     finger(SDL_EVENT_FINGER_CANCELED, 182, adaptive_at);
+    // Movement shares a low flag byte with draw/evade transitions.
+    equipment.store32(0x09100220u, 0x1008u);
+    equipment.store16(0x0910018Cu, 1u);
+    game::weapon::refresh(equipment);
+    renderer.pump_events();
+    const auto run = renderer.adaptive_touch_controls().placed(input::touch::AdaptiveElement::Stick);
+    finger(SDL_EVENT_FINGER_DOWN, 181, run.centre);
+    finger(SDL_EVENT_FINGER_MOTION, 181, {run.centre.x, run.centre.y - run.radius});
+    tap_attack(182);
+    expect(renderer.pad().buttons == 0x1000 && renderer.pad().analog_y < 128 &&
+            renderer.adaptive_touch_controls().available() == 0x1Cu,
+        "running Long Sword sends Triangle without stopping movement or enabling side fades");
+    equipment.store32(0x09100220u, 8u);
+    equipment.store16(0x0910018Cu, 0x0800u);
+    game::weapon::refresh(equipment);
+    renderer.pump_events();
+    expect(renderer.pad().buttons == 0 && renderer.pad().analog_y < 128,
+        "evading closes the attack window without stealing movement");
+    finger(SDL_EVENT_FINGER_CANCELED, 181, run.centre);
     equipment.store32(0x0A10A3CCu, 0u);
     equipment.store16(game::kCharacter, 0);
     game::weapon::refresh(equipment);
@@ -4738,6 +4798,40 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
     renderer.sample_pad();
     expect(renderer.pad().buttons == 0 && renderer.adaptive_touch_controls().mode() == input::touch::AdaptiveMode::Hub,
         "automatic context transition releases held input before exposing hub buttons");
+    const auto &hub_controls = renderer.adaptive_touch_controls();
+    expect(hub_controls.hub_prompt() == input::touch::HubPrompt::Hall && !hub_controls.visible(E::Alternate) &&
+            hub_controls.visible(E::Interact) && hub_controls.visible(E::Evade),
+        "the live layout exposes both hall choices without an unrelated talk action");
+    const auto online = hub_controls.placed(E::Interact).centre;
+    const auto offline = hub_controls.placed(E::Evade).centre;
+    finger(SDL_EVENT_FINGER_DOWN, 1031, online);
+    expect(renderer.pad().buttons == 0x4000, "online Wi-Fi sends Cross through the SDL pad path");
+    finger(SDL_EVENT_FINGER_UP, 1031, online);
+    finger(SDL_EVENT_FINGER_DOWN, 1032, offline);
+    expect(renderer.pad().buttons == 0x8000, "offline Wi-Fi sends Square through the SDL pad path");
+    finger(SDL_EVENT_FINGER_UP, 1032, offline);
+    draw_overlay();
+
+    const auto sprint = hub_controls.placed(E::Special).centre;
+    finger(SDL_EVENT_FINGER_DOWN, 1033, sprint);
+    expect(renderer.pad().buttons == 0x0200, "village sprint holds R before sitting down");
+    touch_context(game::control_context::Scene::Hub, false, false, true);
+    renderer.sample_pad();
+    expect(hub_controls.mode() == input::touch::AdaptiveMode::Gestures && renderer.pad().buttons == 0 &&
+            hub_controls.visible(E::DPad) && hub_controls.visible(E::LeftShoulder) && !hub_controls.visible(E::Stick),
+        "sitting in the hot spring releases sprint and exposes gesture controls");
+    finger(SDL_EVENT_FINGER_UP, 1033, sprint);
+    const auto gesture_triangle = hub_controls.placed(E::Attack).centre;
+    finger(SDL_EVENT_FINGER_DOWN, 1034, gesture_triangle);
+    expect(renderer.pad().buttons == 0x1000, "seated gestures send raw Triangle through SDL");
+    draw_overlay();
+    touch_context(game::control_context::Scene::Hub);
+    renderer.sample_pad();
+    expect(hub_controls.mode() == input::touch::AdaptiveMode::Hub && renderer.pad().buttons == 0 &&
+            hub_controls.hub_prompt() == input::touch::HubPrompt::Hall,
+        "standing up clears a held gesture before restoring village interactions");
+    finger(SDL_EVENT_FINGER_UP, 1034, gesture_triangle);
+
     const auto commands = renderer.adaptive_touch_controls().placed(E::Pause).centre;
     finger(SDL_EVENT_FINGER_DOWN, 1001, commands);
     finger(SDL_EVENT_FINGER_UP, 1001, commands);
@@ -7888,6 +7982,71 @@ void gpu_compat_notice_contracts(gpu::VulkanRenderer &renderer, const std::files
 }
 
 }
+void dual_blades_contracts(psprecomp::Runtime &runtime) {
+    using namespace mhp3rd::test::combat_fixture;
+    constexpr auto test = 0x0A10813Cu;
+    game::GuestRam ram(runtime.memory());
+    setup(ram);
+    ram.store8(game::kCharacter + game::kCharacterWeapon + 1u, 16u);
+    ram.store8(hunter + 0x62u, 11u);
+    ram.store32(hunter + 0x27Cu, 8u);
+    const auto install = [&] {
+        psprecomp::FunctionRegistrationScope observe(runtime, &observe_overlay_registration);
+        runtime.register_function(
+            test,
+            [](psprecomp::Runtime &, psprecomp::AllegrexContext &ctx) {
+                ctx.gpr[2] = 0u;
+                ctx.pc = ctx.gpr[31];
+            },
+            "recomp_unit_direction_fixture");
+    };
+    const auto selects_left = [&](unsigned caller, unsigned angle, unsigned actor = hunter) {
+        psprecomp::AllegrexContext ctx{};
+        ctx.gpr[4] = actor;
+        ctx.gpr[5] = angle;
+        ctx.gpr[6] = 0x9C72u;
+        ctx.gpr[31] = caller;
+        expect(runtime.invoke_isolated_aot(test, ctx) && ctx.pc == caller, "direction test returns to its caller");
+        return ctx.gpr[2] != 0u;
+    };
+    install();
+    constexpr auto first = 0x0A24E76Cu;
+    ram.store32(first - 8u, 0x0E84204Fu);
+    ram.store32(test, 0u);
+    sample_dual_blades_left(runtime, true);
+    expect(!selects_left(first, 0x638Eu), "an unknown overlay retains its original direction test");
+    ram.store32(test, 0x27BDFFE0u);
+    sample_dual_blades_left(runtime, true);
+    for (unsigned slot = 0; slot < 4; ++slot) {
+        const auto caller = first + slot * 0xD880u;
+        ram.store32(caller - 8u, 0x0E84204Fu);
+        ram.store32(caller + 0x68u - 8u, 0x0E84204Fu);
+        expect(selects_left(caller, 0x638Eu) && selects_left(caller + 0x68u, 0x5555u),
+            "each local weapon slot accepts both native direction modes");
+    }
+    ram.store16(game::kCharacter, 0u);
+    expect(selects_left(first, 0x638Eu), "a validated local actor works during a character record refresh");
+    ram.store32(first - 8u, 0u);
+    expect(!selects_left(first, 0x638Eu), "a different instruction at the call site uses the original predicate");
+    ram.store32(first - 8u, 0x0E84204Fu);
+    expect(!selects_left(first, 0x638Eu, target) && !selects_left(first, 0x5555u) && !selects_left(first + 4u, 0x638Eu),
+        "foreign actors and unrelated movement use the original predicate");
+    ram.store8(hunter + 0x62u, 7u);
+    expect(!selects_left(first, 0x638Eu), "other weapons cannot inherit a side attack");
+    ram.store8(hunter + 0x62u, 11u);
+    ram.store32(hunter + 0x27Cu, 0u);
+    expect(!selects_left(first, 0x638Eu), "sheathed blades do not override the direction");
+    ram.store32(hunter + 0x27Cu, 8u);
+    sample_dual_blades_left(runtime, false);
+    expect(!selects_left(first, 0x638Eu), "releasing the swipe restores the original direction test");
+    sample_dual_blades_left(runtime, true);
+    install();
+    expect(!selects_left(first, 0x638Eu), "reloading the overlay cancels the last gesture");
+    sample_dual_blades_left(runtime, true);
+    runtime.unregister_functions(test, test + 4u);
+    sample_dual_blades_left(runtime, false);
+    expect(!runtime.has_function(test), "releasing after unload cannot resurrect an overlay");
+}
 void combat_fixture_original(psprecomp::Runtime &runtime, psprecomp::AllegrexContext &ctx) {
     const auto counter = ctx.gpr[4] + 0x1ECu + (ctx.gpr[5] & 0xFFu) * 2u;
     runtime.memory().store16(counter, static_cast<std::uint16_t>(runtime.memory().load16(counter) + 15u));
@@ -7905,6 +8064,7 @@ void combat_overlay_contracts(
     SDL_SetWindowSize(renderer.window(), 960, 544);
     SDL_PumpEvents();
     renderer.pump_events();
+    dual_blades_contracts(runtime);
     game::GuestRam ram(runtime.memory());
     setup(ram);
     game::attach(runtime);
@@ -8394,7 +8554,7 @@ int run_contracts(int scripts) {
                     W::Drawn, profiles[i]);
                 list->AddText({c.x - radius, c.y + radius * 1.45f}, IM_COL32(235, 225, 205, 255), labels[i]);
             }
-            // Unsupported weapon controls must match the same ordinary PSP keys
+            // Unknown weapon controls must match the same ordinary PSP keys
             // used by interfaces, rather than silently borrowing Long Sword art.
             for (E e : {E::Attack, E::Special}) {
                 const input::touch::Point c{size.x * .5f, size.y * .5f};
@@ -8412,7 +8572,7 @@ int run_contracts(int scripts) {
                     const auto &b = list->VtxBuffer[middle + i];
                     same = std::abs(a.pos.x - b.pos.x) < .01f && std::abs(a.pos.y - b.pos.y) < .01f && a.col == b.col;
                 }
-                expect(same, "unsupported weapon art matches ordinary PSP Triangle/R");
+                expect(same, "unknown weapon art matches ordinary PSP Triangle/R");
                 // Keep the comparison out of the visual sheet.
                 for (int i = begin; i < end; ++i) list->VtxBuffer[i].pos = {-1000, -1000};
             }
@@ -8550,6 +8710,236 @@ int run_contracts(int scripts) {
         }
         expect(std::filesystem::exists(sandbox / "adaptive-dpad-cross.bmp"),
             "continuous Adaptive D-pad reference captured");
+        renderer.capture_window(sandbox / "adaptive-all-weapons.bmp");
+        for (int frame = 0; frame < 3; ++frame) {
+            layer.begin_frame();
+            auto *list = ImGui::GetBackgroundDrawList();
+            const auto size = ImGui::GetIO().DisplaySize;
+            list->AddRectFilled({0, 0}, size, IM_COL32(35, 44, 43, 255));
+            using P = input::touch::AttackProfile;
+            using E = input::touch::AdaptiveElement;
+            const P profiles[] = {
+                P::HuntingHorn, P::Lance, P::Gunlance, P::SwitchAxe, P::LightBowgun, P::HeavyBowgun, P::Bow, P::Bow};
+            const char *names[] = {
+                "Hunting Horn", "Lance", "Gunlance", "Switch Axe", "Light Bowgun", "Heavy Bowgun", "Bow", "Coatings"};
+            const float r = std::min(size.x / 16.f, size.y / 10.f);
+            for (unsigned i = 0; i < 8; ++i) {
+                const input::touch::Point c{size.x * ((i % 4) + .5f) / 4.f, size.y * ((i / 4) + .5f) / 2.f};
+                ui::ElementLook look;
+                look.opacity = 1;
+                using D = input::touch::AttackDirection;
+                using N = game::weapon::HornNote;
+                if (i == 0) {
+                    if (frame == 0) look.horn_notes = game::weapon::HornNotes{N::White, N::Blue, N::Red};
+                    if (frame == 1) look.horn_notes = game::weapon::HornNotes{N::Purple, N::Red, N::Blue};
+                    look.uncertain = 1u << static_cast<unsigned>(D::Left);
+                }
+                const int first = list->VtxBuffer.Size;
+                ui::draw_adaptive_element(list, i == 7 ? E::Alternate : E::Attack, {c, r, r}, c, look,
+                    i == 0 && frame == 1 ? D::Up : D::None, input::touch::AdaptiveMode::Quest,
+                    input::touch::WeaponPosture::Drawn, profiles[i]);
+                expect(list->VtxBuffer.Size > first + 30, "new weapon and ammunition controls render vector geometry");
+                if (i == 0) {
+                    const auto red = IM_COL32(255, 96, 96, 255);
+                    const auto blue = IM_COL32(99, 141, 255, 255);
+                    const auto plain = IM_COL32(241, 237, 216, 255);
+                    const auto note1 = frame == 0 ? IM_COL32_WHITE : frame == 1 ? IM_COL32(211, 147, 255, 255) : plain;
+                    const auto note2 = frame == 0 ? blue : frame == 1 ? red : plain;
+                    const auto note3 = frame == 0 ? red : frame == 1 ? blue : plain;
+                    bool tap = false, up = false, down = false, left = false, right = false;
+                    for (int v = first; v < list->VtxBuffer.Size; ++v) {
+                        const auto &vertex = list->VtxBuffer[v];
+                        if (!(vertex.col & IM_COL32_A_MASK)) continue;
+                        const auto rgb = vertex.col | IM_COL32_A_MASK;
+                        if (vertex.pos.x < c.x - r * 1.1f)
+                            left |= rgb == note3;
+                        else if (vertex.pos.x > c.x + r * 1.1f)
+                            right |= rgb == note2;
+                        else if (vertex.pos.y < c.y - r * 1.1f)
+                            up |= rgb == note3;
+                        else if (vertex.pos.y > c.y + r * 1.1f)
+                            down |= rgb == note2;
+                        else
+                            tap |= rgb == note1;
+                    }
+                    expect(tap && up && down && left && right,
+                        "the horn glyph and both arrow pairs retain note order across swaps, selection and fallback");
+                }
+                for (int v = first; v < list->VtxBuffer.Size; ++v) {
+                    const auto q = list->VtxBuffer[v].pos;
+                    expect(std::isfinite(q.x) && std::isfinite(q.y) && std::abs(q.x - c.x) < r * 1.6f &&
+                            std::abs(q.y - c.y) < r * 1.6f,
+                        "new weapon icons and arrows remain inside bounded render geometry");
+                }
+                const auto extent = ImGui::CalcTextSize(names[i]);
+                list->AddText(
+                    {c.x - extent.x * .5f, std::min(c.y + r * 1.5f, size.y - extent.y - 4)}, IM_COL32_WHITE, names[i]);
+            }
+            layer.end_frame();
+            renderer.present_ui(true);
+        }
+        expect(std::filesystem::exists(sandbox / "adaptive-all-weapons.bmp"), "new weapon layout reference captured");
+        renderer.capture_window(sandbox / "adaptive-weapon-actions.bmp");
+        for (int frame = 0; frame < 3; ++frame) {
+            layer.begin_frame();
+            auto *list = ImGui::GetBackgroundDrawList();
+            const auto size = ImGui::GetIO().DisplaySize;
+            list->AddRectFilled({0, 0}, size, IM_COL32(35, 44, 43, 255));
+            using P = input::touch::AttackProfile;
+            using E = input::touch::AdaptiveElement;
+            using D = input::touch::AttackDirection;
+            struct ActionSample {
+                P profile;
+                E element;
+                const char *name;
+                bool aiming{};
+            };
+            constexpr ActionSample samples[] = {{P::HuntingHorn, E::Special, "Recital"},
+                {P::Lance, E::Special, "Lance Guard"}, {P::Gunlance, E::Special, "Gunlance Guard"},
+                {P::SwitchAxe, E::Special, "Morph"}, {P::LightBowgun, E::Special, "Quick Aim", true},
+                {P::HeavyBowgun, E::Special, "Scope Flick"}, {P::LightBowgun, E::LeftFire, "Light Fire", true},
+                {P::HeavyBowgun, E::LeftFire, "Heavy Fire", true}, {P::LightBowgun, E::Scope, "Scope"},
+                {P::HeavyBowgun, E::Reload, "Reload"}};
+            const float r = std::min(size.x / 16.f, size.y / 10.f);
+            for (unsigned i = 0; i < std::size(samples); ++i) {
+                const auto &sample = samples[i];
+                const input::touch::Point c{size.x * ((i % 5) + .5f) / 5.f, size.y * ((i / 5) + .5f) / 2.f};
+                ui::ElementLook look;
+                look.opacity = 1;
+                look.bow_aiming = sample.aiming;
+                const bool fire = sample.element == E::LeftFire;
+                const bool blocked = fire && frame == 1;
+                const bool mixed = fire && frame == 2 && sample.profile == P::HeavyBowgun;
+                if (blocked) look.available = 0;
+                if (mixed) {
+                    look.uncertain = 1u << static_cast<unsigned>(D::Left);
+                    look.available = look.uncertain | (1u << static_cast<unsigned>(D::Up));
+                }
+                const int first = list->VtxBuffer.Size;
+                ui::draw_adaptive_element(list, sample.element, {c, r, r}, c, look, D::None,
+                    input::touch::AdaptiveMode::Quest, input::touch::WeaponPosture::Drawn, sample.profile);
+                bool up = false, down = false, left = false, right = false;
+                unsigned up_alpha = 0, left_alpha = 0;
+                for (int v = first; v < list->VtxBuffer.Size; ++v) {
+                    const auto &vertex = list->VtxBuffer[v];
+                    const auto pos = vertex.pos;
+                    // Compare the brightest part of each stroke, excluding its dark outline and antialias fringe.
+                    if (mixed && ((vertex.col >> IM_COL32_R_SHIFT) & 255u) > 100u) {
+                        const unsigned alpha = (vertex.col & IM_COL32_A_MASK) >> IM_COL32_A_SHIFT;
+                        if (pos.y < c.y - r * 1.1f) up_alpha = std::max(up_alpha, alpha);
+                        if (pos.x < c.x - r * 1.1f) left_alpha = std::max(left_alpha, alpha);
+                    }
+                    up |= pos.y < c.y - r * 1.1f;
+                    down |= pos.y > c.y + r * 1.1f;
+                    left |= pos.x < c.x - r * 1.1f;
+                    right |= pos.x > c.x + r * 1.1f;
+                }
+                if (mixed)
+                    expect(left_alpha > 0 && left_alpha < up_alpha,
+                        "an uncertain swipe remains visible but dimmer than a confirmed direction");
+                const bool lance = sample.profile == P::Lance;
+                const bool scope_flick = sample.element == E::Special && sample.profile == P::HeavyBowgun;
+                const bool left_flick =
+                    lance || sample.profile == P::Gunlance || (fire && !blocked && sample.profile == P::HeavyBowgun);
+                expect(list->VtxBuffer.Size > first && up == (lance || scope_flick || (fire && !blocked)) && !down &&
+                        left == left_flick && right == lance,
+                    "shield, scope, reload and duplicate fire arrows match the active gestures");
+                const auto extent = ImGui::CalcTextSize(sample.name);
+                list->AddText({c.x - extent.x * .5f, c.y + r * 1.5f}, IM_COL32_WHITE, sample.name);
+            }
+            layer.end_frame();
+            renderer.present_ui(true);
+        }
+        expect(std::filesystem::exists(sandbox / "adaptive-weapon-actions.bmp"), "secondary action sheet captured");
+        const auto hub_capture = sandbox / "adaptive-hub-prompts.bmp";
+        renderer.capture_window(hub_capture);
+        for (int frame = 0; frame < 3; ++frame) {
+            layer.begin_frame();
+            auto *list = ImGui::GetBackgroundDrawList();
+            const auto size = ImGui::GetIO().DisplaySize;
+            list->AddRectFilled({0, 0}, size, IM_COL32(35, 44, 43, 255));
+            using H = input::touch::HubPrompt;
+            using E = input::touch::AdaptiveElement;
+            struct Sample {
+                H prompt;
+                E element;
+                const char *label;
+                bool destination{};
+            };
+            constexpr Sample samples[] = {
+                {H::Hall, E::Interact, "Online"},
+                {H::Hall, E::Evade, "Offline"},
+                {H::HallOffline, E::Interact, "Offline Only"},
+                {H::None, E::Alternate, "Talk"},
+                {H::Door, E::Evade, "Destination", true},
+                {H::None, E::Interact, "Interact"},
+                {H::Door, E::Interact, "Door"},
+                {H::Home, E::Interact, "Home"},
+                {H::Farm, E::Interact, "Farm"},
+                {H::Departure, E::Interact, "Depart"},
+                {H::Training, E::Interact, "Training"},
+                {H::Save, E::Interact, "Save"},
+                {H::ItemBox, E::Interact, "Item Box"},
+                {H::QuestBoard, E::Interact, "Quests"},
+                {H::Bookshelf, E::Interact, "Bookshelf"},
+                {H::CompanionBoard, E::Interact, "Palico"},
+                {H::HotSpring, E::Interact, "Hot Spring"},
+                {H::Change, E::Interact, "Change"},
+            };
+            const float r = std::min(size.x / 16.f, size.y / 10.f);
+            for (unsigned i = 0; i < std::size(samples); ++i) {
+                const auto &sample = samples[i];
+                const input::touch::Point c{size.x * ((i % 6) + .5f) / 6.f, size.y * ((i / 6) + .42f) / 3.f};
+                ui::ElementLook look;
+                look.opacity = 1;
+                look.hub_prompt = sample.prompt;
+                look.hub_destination = sample.destination;
+                const int first = list->VtxBuffer.Size;
+                ui::draw_adaptive_element(list, sample.element, {c, r, r}, c, look, input::touch::AttackDirection::None,
+                    input::touch::AdaptiveMode::Hub);
+                bool glyph = false, upper_left = false, upper_right = false;
+                for (int v = first; v < list->VtxBuffer.Size; ++v) {
+                    const auto &vertex = list->VtxBuffer[v];
+                    if (vertex.col != IM_COL32(241, 237, 216, 255)) continue;
+                    glyph = true;
+                    if (vertex.pos.y < c.y - .15f * r) {
+                        upper_left |= vertex.pos.x < c.x - .3f * r;
+                        upper_right |= vertex.pos.x > c.x + .3f * r;
+                    }
+                }
+                expect(glyph, "each hub prompt draws an ivory glyph inside its button");
+                if (sample.destination)
+                    expect(upper_left && upper_right, "the destination map spans both upper corners");
+                const auto extent = ImGui::CalcTextSize(sample.label);
+                list->AddText({c.x - extent.x * .5f, c.y + r * 1.1f}, IM_COL32_WHITE, sample.label);
+            }
+            layer.end_frame();
+            renderer.present_ui(true);
+        }
+        SDL_Surface *sheet = SDL_LoadBMP(install::path_to_utf8(hub_capture).c_str());
+        expect(sheet != nullptr, "Adaptive hub prompt capture is readable");
+        if (sheet) {
+            // The first row starts with Online, Offline and the offline-only entrance.
+            // Check both arms of the X away from its centre, allowing antialiasing.
+            const auto red_quadrants = [&](int column) {
+                const int cx = (2 * column + 1) * sheet->w / 12;
+                const int cy = sheet->h * 14 / 100;
+                const int reach = std::min(sheet->w / 36, sheet->h / 24);
+                unsigned quadrants = 0;
+                for (int y = -reach; y <= reach; ++y)
+                    for (int x = -reach; x <= reach; ++x) {
+                        if (std::abs(x) < reach / 3 || std::abs(y) < reach / 3) continue;
+                        Uint8 red, green, blue, alpha;
+                        if (SDL_ReadSurfacePixel(sheet, cx + x, cy + y, &red, &green, &blue, &alpha) &&
+                            red > green + 70 && red > blue + 70)
+                            quadrants |= 1u << ((x > 0 ? 1 : 0) + (y > 0 ? 2 : 0));
+                    }
+                return quadrants;
+            };
+            expect(red_quadrants(0) == 0, "online Wi-Fi has no red cross");
+            expect(red_quadrants(1) == 15 && red_quadrants(2) == 15, "both offline icons have a complete red X");
+            SDL_DestroySurface(sheet);
+        }
         renderer.capture_window(sandbox / "adaptive-three-weapons.bmp");
         for (int frame = 0; frame < 3; ++frame) {
             layer.begin_frame();

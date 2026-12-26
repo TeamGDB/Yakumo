@@ -13,6 +13,8 @@
 #include "psprecomp/common.hpp"
 #include "psprecomp/function_registration.hpp"
 #include "game/damage_hook.hpp"
+#include "game/guest_ram.hpp"
+#include "game/weapon_state.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -33,6 +35,35 @@ namespace mhp3rd {
 void revalidate_overlays(Runtime &runtime);
 
 namespace {
+
+// NPJB-40001 chooses the Dual Blades Circle variant by testing the stick
+// direction inside the weapon handler. A neutral stick already selects right.
+constexpr std::uint32_t kDirectionTest = 0x0A10813Cu;
+struct DirectionTest {
+    Runtime *owner{};
+    psprecomp::RegisteredFunction original{};
+    std::string name;
+    bool active{};
+};
+thread_local DirectionTest direction;
+
+void select_left(Runtime &runtime, AllegrexContext &ctx) {
+    const auto actor = ctx.gpr[4], ra = ctx.gpr[31];
+    // Two input modes, four relocated player slots. The direction helper
+    // is shared by other weapons and movement, so check the exact caller.
+    const auto offset = ra - 0x0A24E200u;
+    const auto site = offset % 0xD880u;
+    const game::GuestRam ram(runtime.memory());
+    if (offset < 4u * 0xD880u &&
+        ((site == 0x56Cu && ctx.gpr[5] == 0x638Eu) || (site == 0x5D4u && ctx.gpr[5] == 0x5555u)) &&
+        ctx.gpr[6] == 0x9C72u && ctx.gpr[7] == 0u && ram.contains(ra - 8u, 4u) && ram.load32(ra - 8u) == 0x0E84204Fu &&
+        game::weapon::local_dual_blades_drawn(ram, actor)) {
+        ctx.gpr[2] = 1u;
+        ctx.pc = ra;
+        return;
+    }
+    direction.original(runtime, ctx);
+}
 
 struct OverlayCorpus {
     std::string name;
@@ -281,7 +312,7 @@ bool install_overlay_for(Runtime &runtime, std::uint32_t pc) {
         if (installed[slot_start] == corpus.hash) return false; // already installed: a real miss
         runtime.unregister_functions(slot_start, slot_start + corpus.size);
         {
-            psprecomp::FunctionRegistrationScope observe(runtime, &game::combat::observe_damage_registration);
+            psprecomp::FunctionRegistrationScope observe(runtime, &observe_overlay_registration);
             corpus.install(runtime);
         }
         game::combat::damage_frame(runtime);
@@ -318,6 +349,27 @@ bool unsupported_instruction_hook(Runtime &runtime, AllegrexContext &, std::uint
 }
 
 } // namespace
+
+void observe_overlay_registration(
+    Runtime &runtime, std::uint32_t address, psprecomp::RegisteredFunction function, std::string_view name) {
+    game::combat::observe_damage_registration(runtime, address, function, name);
+    if (address == kDirectionTest) direction = {&runtime, function, std::string(name), false};
+}
+
+void sample_dual_blades_left(Runtime &runtime, bool active) {
+    if (direction.owner != &runtime || direction.active == active) return;
+    const game::GuestRam ram(runtime.memory());
+    if (!runtime.has_function(kDirectionTest)) {
+        direction = {};
+        return;
+    }
+    if (active && (!ram.contains(kDirectionTest, 4u) || ram.load32(kDirectionTest) != 0x27BDFFE0u)) return;
+    if (active)
+        runtime.register_function(kDirectionTest, &select_left, "host Dual Blades left swipe");
+    else
+        runtime.register_function(kDirectionTest, direction.original, direction.name);
+    direction.active = active;
+}
 
 void revalidate_overlays(Runtime &runtime) {
     for (auto it = installed_overlays().begin(); it != installed_overlays().end();) {

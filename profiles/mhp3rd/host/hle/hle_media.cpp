@@ -662,6 +662,7 @@ void register_display_ctrl(HleRegistrar &hle) {
         std::uint8_t right_x = 0x80u;
         std::uint8_t right_y = 0x80u;
 #if defined(MHP3RD_HAS_RENDERER)
+        bool dual_blades_left = false;
         if (media().renderer && media().renderer->available()) {
             // The pad as it is now, not as it was at the last flip (#8).
             // MHP3RD_PAD_AT_FLIP keeps the state of the flip, as before.
@@ -669,6 +670,7 @@ void register_display_ctrl(HleRegistrar &hle) {
             if (!at_flip) media().renderer->sample_pad();
             const gpu::PadState pad = media().renderer->pad();
             buttons = pad.buttons;
+            dual_blades_left = pad.dual_blades_left;
             fast_loading::note_buttons(buttons != 0u);
             analog_x = pad.analog_x;
             analog_y = pad.analog_y;
@@ -676,13 +678,12 @@ void register_display_ctrl(HleRegistrar &hle) {
             right_x = stick.x;
             right_y = stick.y;
         }
-#endif
-#if defined(MHP3RD_HAS_RENDERER)
         // While the free camera flies, the hunter stands still.
         if (camera::free_camera_active()) {
             buttons = 0u;
             analog_x = analog_y = right_x = right_y = 0x80u;
         }
+        sample_dual_blades_left(rt, dual_blades_left && (buttons & 0x2000u));
 #endif
         {
             static const bool trace_reads = std::getenv("MHP3RD_TRACE_PAD_READS") != nullptr;
