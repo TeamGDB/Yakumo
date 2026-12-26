@@ -241,14 +241,6 @@ bool Menu::frame() {
         back = pad_back = false;
     }
     const bool start = ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false);
-    // Back closes the font list, or the save import and export, before it
-    // closes the menu.
-    bool font_list_was_open = (texture_pack_screen_open() || (tab_ == 0 && font_list_open())) ||
-        (tab_ == 2 && controllers_screen_open()) || (tab_ == 4 && layered_armor_screen_open()) ||
-        (tab_ == 5 && mods_screen_open()) || (tab_ == 6 && (save_screen_open() || translation_screen_open()));
-#if defined(MHP3RD_DEBUG_MENU)
-    font_list_was_open = font_list_was_open || (tab_ == 7 && debug_screen_open());
-#endif
     back_ = back || pad_back;
 
     if (hp_layout_editor_open()) {
@@ -292,7 +284,9 @@ bool Menu::frame() {
     if (!transfer) tab_ = requested_tab;
     first_frame_ = false;
     const std::string current_path = path();
-    if (current_path != kTabs[tab_]) {
+    // Only the visible child handles Back. Remember it before drawing can close it.
+    const bool child_was_open = current_path != kTabs[tab_];
+    if (child_was_open) {
         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * .8f);
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colors::kAccent), "%s", current_path.c_str());
         ImGui::PopFont();
@@ -399,7 +393,7 @@ bool Menu::frame() {
 
     if (confirm_ != Confirm::None) {
         if ((back || pad_back) && confirm_opened_) confirm_ = Confirm::None;
-    } else if (!font_list_was_open && (((back || pad_back) && !was_editing_) || start)) {
+    } else if (!child_was_open && (((back || pad_back) && !was_editing_) || start)) {
         close_ = true;
     }
     if (close_ && !quit_ && (texture_pack_import_busy() || mods_import_busy())) close_ = false;
