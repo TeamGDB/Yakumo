@@ -452,6 +452,35 @@ void test_combat_settings() {
     }
     const auto clamped = from_entries({{"qol.monster_hp_x", "-2"}, {"qol.monster_hp_y", "3"}});
     check(clamped.monster_hp_x == 0.f && clamped.monster_hp_y == 1.f, "panel positions clamp to the picture");
+    check(desktop.damage_number_scale == 1.f && android.damage_number_scale == 1.f,
+        "damage numbers keep their original size on desktop and Android");
+    for (const char *value : {"0.5", "1.25", "2"}) {
+        const auto chosen = from_entries({{"qol.damage_number_scale", value}, {"qol.monster_hp_scale", "1.5"}});
+        const auto loaded = from_entries(to_entries(chosen));
+        check(
+            loaded.damage_number_scale == std::stof(value) && loaded.monster_hp_scale == 1.5f && !loaded.damage_numbers,
+            "damage number size persists independently of panel scale even while disabled");
+    }
+    for (const char *bad : {"nan", "inf", "bad", "1.2bad"})
+        check(from_entries({{"qol.damage_number_scale", bad}}).damage_number_scale == 1.f,
+            "invalid damage number size keeps the default");
+    check(from_entries({{"qol.damage_number_scale", "-1"}}).damage_number_scale == 0.5f &&
+            from_entries({{"qol.damage_number_scale", "3"}}).damage_number_scale == 2.f,
+        "damage number size clamps to the slider range");
+    check(desktop.monster_hp_opacity == 1.f && android.monster_hp_opacity == 1.f,
+        "HP panels retain their original opacity by default");
+    for (const char *value : {"0.1", "0.65", "1"}) {
+        const auto chosen = from_entries({{"qol.monster_hp_opacity", value}, {"qol.monster_hp_scale", "1.25"}});
+        const auto loaded = from_entries(to_entries(chosen));
+        check(loaded.monster_hp_opacity == std::stof(value) && loaded.monster_hp_scale == 1.25f,
+            "HP opacity persists independently of panel scale");
+    }
+    for (const char *bad : {"nan", "inf", "bad", "0.5bad"})
+        check(from_entries({{"qol.monster_hp_opacity", bad}}).monster_hp_opacity == 1.f,
+            "invalid HP opacity keeps the default");
+    check(from_entries({{"qol.monster_hp_opacity", "-1"}}).monster_hp_opacity == 0.1f &&
+            from_entries({{"qol.monster_hp_opacity", "2"}}).monster_hp_opacity == 1.f,
+        "HP opacity clamps to the slider range");
     check(desktop.monster_hp_scale == 1.f && android.monster_hp_scale == 1.f,
         "both platforms and older settings retain 100 percent panel scale");
     for (const char *value : {"0.5", "1", "1.35", "2"}) {

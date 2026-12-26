@@ -5821,6 +5821,9 @@ void footer_readability_contracts(gpu::VulkanRenderer &renderer, const std::file
     const auto flags = io.ConfigFlags;
     io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
     int old_width{}, old_height{};
+    // The previous scenario restores the window asynchronously on X11.
+    // Finish that resize before comparing hints at the same font size.
+    expect(SDL_SyncWindow(renderer.window()), "the startup hint has a stable window size");
     SDL_GetWindowSize(renderer.window(), &old_width, &old_height);
     IsolatedTouchPointer isolate;
     ScriptedUiMouse mouse(renderer.window());
@@ -5856,14 +5859,19 @@ void footer_readability_contracts(gpu::VulkanRenderer &renderer, const std::file
         }
         return width;
     };
+    expect(layer.input_device() == ui::InputDevice::Keyboard, "the first startup hint uses the keyboard");
     const float keyboard_width = startup_hint_width();
+    const float keyboard_font = layer.font_size();
     SDL_Event pad{};
     pad.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
     pad.gaxis.axis = SDL_GAMEPAD_AXIS_LEFTX;
     pad.gaxis.value = 20000;
     SDL_PushEvent(&pad);
     renderer.pump_events();
-    expect(startup_hint_width() > keyboard_width, "the floating hint grows to fit both gamepad key caps");
+    expect(layer.input_device() == ui::InputDevice::Gamepad, "the second startup hint uses the gamepad");
+    const float gamepad_width = startup_hint_width();
+    expect(layer.font_size() == keyboard_font, "both startup hints use the same font size");
+    expect(gamepad_width > keyboard_width, "the floating hint grows to fit both gamepad key caps");
     key.type = SDL_EVENT_KEY_DOWN;
     key.key.down = true;
     SDL_PushEvent(&key);
@@ -7037,9 +7045,16 @@ void menu_contracts(gpu::VulkanRenderer &renderer, psprecomp::Runtime &runtime, 
         const auto saved_combat = settings::current();
         settings::current().damage_numbers = false;
         settings::current().monster_hp = settings::MonsterHp::Off;
+        settings::current().damage_number_scale = 1.f;
+        change_video("Damage Number Size", ImGuiKey_RightArrow);
+        expect(settings::current().damage_number_scale == 1.f, "the size slider is disabled with damage numbers off");
         change_video("Damage Numbers", ImGuiKey_Space);
         expect(settings::current().damage_numbers && settings::current().monster_hp == settings::MonsterHp::Off,
             "QoL enables local damage numbers independently");
+        change_video("Damage Number Size", ImGuiKey_RightArrow);
+        expect(std::abs(settings::current().damage_number_scale - 1.05f) < 0.001f &&
+                settings::current().monster_hp_scale == saved_combat.monster_hp_scale,
+            "the damage number slider changes only the font size in five percent steps");
         change_video("Monster HP Overlay", ImGuiKey_RightArrow);
         expect(settings::current().damage_numbers && settings::current().monster_hp == settings::MonsterHp::Large,
             "QoL enables monster health without disabling damage numbers");
@@ -7052,12 +7067,14 @@ void menu_contracts(gpu::VulkanRenderer &renderer, psprecomp::Runtime &runtime, 
         settings::current().monster_hp_x = 0.37f;
         settings::current().monster_hp_y = 0.63f;
         settings::current().monster_hp_scale = 1.5f;
+        settings::current().monster_hp_opacity = 0.45f;
         change_video("Restore QoL Defaults", ImGuiKey_Space);
         expect(!settings::current().damage_numbers && settings::current().monster_hp == settings::MonsterHp::Off,
             "QoL defaults restore the original game without combat overlays");
+        expect(settings::current().damage_number_scale == 1.f, "QoL reset restores the original damage number size");
         expect(settings::current().monster_hp_x == 0.5f && settings::current().monster_hp_y == 0.f &&
-                settings::current().monster_hp_scale == 1.f,
-            "QoL reset restores the HP panel position and scale");
+                settings::current().monster_hp_scale == 1.f && settings::current().monster_hp_opacity == 1.f,
+            "QoL reset restores HP panel position, scale and opacity");
         settings::current() = saved_combat;
         frame();
     }
@@ -7893,11 +7910,20 @@ void combat_overlay_contracts(
     game::attach(runtime);
     game::control_context::refresh(ram);
     auto &layer = ui::Layer::get();
+    ImRect bounds;
+    unsigned peak_alpha{};
     const auto render = [&] {
         layer.begin_frame();
-        const auto before = ImGui::GetBackgroundDrawList()->VtxBuffer.Size;
+        const auto &vertices = ImGui::GetBackgroundDrawList()->VtxBuffer;
+        const int before = vertices.Size;
         ui::draw_combat_overlay();
-        const int count = ImGui::GetBackgroundDrawList()->VtxBuffer.Size - before;
+        const int count = vertices.Size - before;
+        bounds = ImRect(FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX);
+        peak_alpha = 0;
+        for (int i = before; i < vertices.Size; ++i) {
+            bounds.Add(vertices[i].pos);
+            peak_alpha = std::max(peak_alpha, (vertices[i].col >> IM_COL32_A_SHIFT) & 255u);
+        }
         layer.end_frame();
         renderer.present_ui(true);
         return count;
@@ -7906,8 +7932,15 @@ void combat_overlay_contracts(
     settings::current().monster_hp = settings::MonsterHp::Off;
     expect(render() == 0, "default combat information adds no draw geometry");
     settings::current().monster_hp = settings::MonsterHp::Large;
+    settings::current().monster_hp_opacity = 1.f;
     const int large_vertices = render();
-    expect(large_vertices > 0, "actual monster health text and bar draw on the game picture");
+    expect(large_vertices > 0 && peak_alpha == 255u, "actual monster health text and bar draw at full opacity");
+    const auto panel_size = bounds.GetSize();
+    settings::current().monster_hp_opacity = 0.5f;
+    expect(render() == large_vertices && peak_alpha >= 127u && peak_alpha <= 128u &&
+            bounds.GetWidth() == panel_size.x && bounds.GetHeight() == panel_size.y,
+        "half opacity dims the HP panel without resizing it");
+    settings::current().monster_hp_opacity = 1.f;
     constexpr auto small = 0x09300000u;
     ram.store32(0x0A1B0AE0u + 1u * 4u, small);
     ram.store32(small + 4u, 0u);
@@ -7959,8 +7992,17 @@ void combat_overlay_contracts(
         "independent synthetic camera places the hit inside the picture");
     expect(ImGui::GetIO().DisplaySize.x >= 480.f && ImGui::GetIO().DisplaySize.y >= 272.f,
         "combat text scenario has a real game-sized viewport");
+    settings::current().damage_number_scale = 1.f;
+    settings::current().monster_hp_opacity = 0.1f;
     const int number_vertices = render();
-    expect(number_vertices > 0, "the real local-hit event produces outlined floating damage text");
+    const float normal_height = bounds.GetHeight();
+    expect(number_vertices > 0 && peak_alpha > 26u,
+        "HP panel opacity does not dim the real local hit's outlined damage text");
+    settings::current().damage_number_scale = 0.5f;
+    expect(render() > 0 && bounds.GetHeight() < normal_height, "minimum scale shrinks the rendered damage digits");
+    settings::current().damage_number_scale = 2.f;
+    expect(render() > 0 && bounds.GetHeight() > normal_height, "maximum scale enlarges the rendered damage digits");
+    settings::current().damage_number_scale = 1.f;
     settings::current().monster_hp = settings::MonsterHp::Large;
     expect(runtime.invoke_isolated_aot(game::combat::kApplyDamage, ctx),
         "additional local hit invokes the original damage function");
@@ -7978,6 +8020,8 @@ void combat_overlay_contracts(
     settings::current().monster_hp_x = 0.f;
     settings::current().monster_hp_y = 0.25f;
     settings::current().monster_hp_scale = 1.f;
+    settings::current().monster_hp_opacity = 1.f;
+    settings::current().damage_number_scale = 1.25f;
     layer.set_interactive(true);
     ScriptedUiMouse mouse(renderer.window());
     ui::open_hp_layout_editor();
@@ -8010,6 +8054,11 @@ void combat_overlay_contracts(
     expect(std::abs(settings::current().monster_hp_scale - 1.05f) < 0.001f && settings::current().monster_hp_x == 0.f &&
             settings::current().monster_hp_y == 0.25f,
         "real HP scale row changes size without changing saved position");
+    activate("Panel Opacity", ImGuiKey_LeftArrow);
+    expect(std::abs(settings::current().monster_hp_opacity - 0.95f) < 0.001f &&
+            std::abs(settings::current().monster_hp_scale - 1.05f) < 0.001f &&
+            settings::current().damage_number_scale == 1.25f,
+        "the HP opacity slider leaves both scales unchanged");
     const auto picture = renderer.game_picture();
     const auto display = ImGui::GetIO().DisplaySize;
     const auto stack = ui::combat_layout::place(
@@ -8042,8 +8091,9 @@ void combat_overlay_contracts(
         "keyboard fine adjustment changes both saved axes");
     activate("Restore Panel Defaults");
     expect(settings::current().monster_hp_x == 0.5f && settings::current().monster_hp_y == 0.f &&
-            settings::current().monster_hp_scale == 1.f,
-        "panel reset restores top center and 100 percent size independently of HP mode");
+            settings::current().monster_hp_scale == 1.f && settings::current().monster_hp_opacity == 1.f &&
+            settings::current().damage_number_scale == 1.25f,
+        "panel reset restores position, size and opacity without resetting damage numbers");
     if (!captures.empty()) {
         renderer.capture_window(captures / "combat-hp-position.bmp");
         editor_frame();
