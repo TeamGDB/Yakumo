@@ -277,6 +277,15 @@ public:
     [[nodiscard]] std::string gpu_compat_status() const;
     // Effective paths for interpolated frames, including driver fallbacks.
     [[nodiscard]] bool gpu_interpolation_enabled() const;
+#if defined(MHP3RD_RENDERER_TESTS)
+    struct PipelineState {
+        std::size_t active, prewarmed;
+        bool last, prewarm_joinable, driver_cache;
+        std::uint32_t refused;
+    };
+    void refuse_blend_pipelines_for_test();
+    [[nodiscard]] PipelineState pipeline_state_for_test() const;
+#endif
     [[nodiscard]] bool async_match_enabled() const;
     // Consumed once after compatibility actually turns on, at startup or in play.
     // Auto that remains off, and a plain-shader retry with Off, produce no event.

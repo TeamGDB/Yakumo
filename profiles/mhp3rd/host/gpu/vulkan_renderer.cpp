@@ -1662,6 +1662,7 @@ struct VulkanRenderer::Impl {
     VkExtent2D target_extent{};
 
     VkShaderModule vertex_shader{};
+    VkShaderModule blend_vertex_shader{};
     VkShaderModule raw_vertex_shader{}; // GPU vertex decode, or its check build
     // GPU vertex decode (MHP3RD_GPU_DECODE): the renderer asks GeState for
     // the guest's vertex bytes of transformed triangle draws and the vertex
@@ -1718,6 +1719,9 @@ struct VulkanRenderer::Impl {
     // learn about the driver; behind a pointer, as atomics and a mutex are
     // not assignable and Impl is (shutdown()).
     struct GpuHealth {
+#if defined(MHP3RD_RENDERER_TESTS)
+        std::atomic<bool> refuse_blend{};
+#endif
         std::atomic<bool> plain_fragment{};
         std::atomic<bool> plain_alpha_variants{true};
         // Pipelines the driver refused and made, for the log.
@@ -1796,6 +1800,7 @@ struct VulkanRenderer::Impl {
     bool pipeline_keys_dirty{};
     std::filesystem::path pipeline_keys_path;
     void prewarm_pipelines();
+    void destroy_pipelines();
     void save_pipeline_keys();
     [[nodiscard]] VkPipeline create_pipeline(const PipelineKey &key) const;
     // Every few seconds after a pipeline was created: saves the cache and
@@ -3132,19 +3137,21 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
         info.pCode = code;
         return check(vkCreateShaderModule(impl.device, &info, nullptr, &module), "vkCreateShaderModule", error);
     };
-    // Keep the normal shader on the default path. The blend variant reads
-    // the same storage binding as raw vertex decode, with no atomics.
+    // Auto may need the ordinary module even after the blend module loads:
+    // a driver can reject it later when creating a graphics pipeline.
+    if (!create_shader(kGeVertexShader, sizeof(kGeVertexShader), impl.vertex_shader)) return false;
     if (player.gpu_interpolation && !impl.gpu_compat) {
         VkPhysicalDeviceProperties limits{};
         vkGetPhysicalDeviceProperties(impl.physical_device, &limits);
         if (kVertexBufferTotal <= limits.limits.maxStorageBufferRange) {
             impl.gpu_interpolation =
-                create_shader(kGeBlendVertexShader, sizeof(kGeBlendVertexShader), impl.vertex_shader);
-            if (!impl.gpu_interpolation) error.clear();
+                create_shader(kGeBlendVertexShader, sizeof(kGeBlendVertexShader), impl.blend_vertex_shader);
+            if (!impl.gpu_interpolation) {
+                impl.blend_vertex_shader = VK_NULL_HANDLE;
+                error.clear();
+            }
         }
     }
-    if (!impl.gpu_interpolation && !create_shader(kGeVertexShader, sizeof(kGeVertexShader), impl.vertex_shader))
-        return false;
     if (impl.check_gpu_decode) {
         if (!create_shader(kGeCheckVertexShader, sizeof(kGeCheckVertexShader), impl.raw_vertex_shader)) return false;
     } else if (!create_shader(kGeRawVertexShader, sizeof(kGeRawVertexShader), impl.raw_vertex_shader)) {
@@ -5790,7 +5797,7 @@ VkPipeline VulkanRenderer::Impl::create_pipeline(const PipelineKey &key) const {
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = key.raw ? raw_vertex_shader : vertex_shader;
+    stages[0].module = key.raw ? raw_vertex_shader : (gpu_interpolation ? blend_vertex_shader : vertex_shader);
     stages[0].pName = "main";
     stages[1] = stages[0];
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -5900,6 +5907,9 @@ VkPipeline VulkanRenderer::Impl::create_pipeline(const PipelineKey &key) const {
     static const bool fail_alpha_free = fail_text != nullptr && std::strcmp(fail_text, "plain-alpha-free") == 0;
     const bool fail_specialized = fail_text != nullptr && !fail_alpha_free && (!fail_in_play || health->started.load());
     const auto create = [&](VkPipelineCache cache) {
+#if defined(MHP3RD_RENDERER_TESTS)
+        if (health->refuse_blend && stages[0].module == blend_vertex_shader) return VK_ERROR_INITIALIZATION_FAILED;
+#endif
         if (fail_specialized && stages[1].module == fragment_shader) return VK_ERROR_INITIALIZATION_FAILED;
         if (fail_alpha_free && stages[1].module == plain_alpha_free_fragment_shader)
             return VK_ERROR_INITIALIZATION_FAILED;
@@ -5976,9 +5986,23 @@ VkPipeline VulkanRenderer::Impl::create_pipeline(const PipelineKey &key) const {
             return pipeline;
         }
     }
+    // Auto still has the ordinary vertex shader to try at the next safe
+    // boundary. Only a failure there warrants a persistent warning.
+    if (gpu_compat_auto && stages[0].module == blend_vertex_shader) return VK_NULL_HANDLE;
     set_problem(std::string("The GPU driver could not build the game's shaders (vkCreateGraphicsPipelines: ") +
         vk_result_name(result) + "), so parts of the picture are missing.");
     return VK_NULL_HANDLE;
+}
+
+// Called with the device idle and prewarm joined. Pipeline keys do not
+// distinguish the two decoded vertex shaders.
+void VulkanRenderer::Impl::destroy_pipelines() {
+    for (auto &[key, pipeline] : pipelines) vkDestroyPipeline(device, pipeline, nullptr);
+    pipelines.clear();
+    for (auto &[key, pipeline] : prewarm->made) vkDestroyPipeline(device, pipeline, nullptr);
+    prewarm->made.clear();
+    last_pipeline = VK_NULL_HANDLE;
+    forget_bindings();
 }
 
 // GPU compatibility mode turned on by Auto once the device runs: before the
@@ -5988,20 +6012,23 @@ VkPipeline VulkanRenderer::Impl::create_pipeline(const PipelineKey &key) const {
 // setting On leaves that out too, from the next start.
 void VulkanRenderer::Impl::turn_on_compat(const std::string &reason) {
     if (gpu_compat) return;
-    gpu_compat = true;
-    if (gpu_interpolation) {
-        // Old recordings can lack CPU copies of the skinned vertices.
-        gpu_interpolation = false;
-        reset_interpolation();
-    }
-    gpu_compat_activation = settings::GpuCompat::Auto;
-    gpu_compat_reason = reason;
-    health->plain_fragment = true;
-    // The pipeline cache, and the background pipelines that use it.
+    // create_pipeline reads the vertex shader selection on both threads.
     if (prewarm->thread.joinable()) {
         prewarm->stop = true;
         prewarm->thread.join();
     }
+    gpu_compat = true;
+    if (gpu_interpolation) {
+        // Recordings hold pipelines and can lack CPU copies of skinned vertices.
+        reset_interpolation();
+        destroy_pipelines();
+        gpu_interpolation = false;
+        pipeline_keys_path.clear();
+        pipeline_keys_dirty = false;
+    }
+    gpu_compat_activation = settings::GpuCompat::Auto;
+    gpu_compat_reason = reason;
+    health->plain_fragment = true;
     // Translucent effects shaded per pixel again, by pipelines made from now on.
     coarse_effects = false;
     if (pipeline_cache != VK_NULL_HANDLE) {
@@ -7497,6 +7524,19 @@ std::string VulkanRenderer::gpu_problem() const {
 bool VulkanRenderer::gpu_interpolation_enabled() const {
     return impl_ && impl_->ready && impl_->gpu_interpolation;
 }
+
+#if defined(MHP3RD_RENDERER_TESTS)
+void VulkanRenderer::refuse_blend_pipelines_for_test() {
+    impl_->health->refuse_blend = true;
+}
+
+VulkanRenderer::PipelineState VulkanRenderer::pipeline_state_for_test() const {
+    std::lock_guard<std::mutex> guard(impl_->prewarm->lock);
+    return {impl_->pipelines.size(), impl_->prewarm->made.size(), impl_->last_pipeline != VK_NULL_HANDLE,
+        impl_->prewarm->thread.joinable(), impl_->pipeline_cache != VK_NULL_HANDLE,
+        impl_->health->pipelines_failed.load()};
+}
+#endif
 
 bool VulkanRenderer::async_match_enabled() const {
     return impl_ && impl_->ready && impl_->async_match_enabled();
@@ -10035,11 +10075,7 @@ void VulkanRenderer::shutdown() {
     impl.worker_pool.reset();
     if (impl.pipeline_cache != VK_NULL_HANDLE) vkDestroyPipelineCache(impl.device, impl.pipeline_cache, nullptr);
     impl.pipeline_cache = VK_NULL_HANDLE;
-    for (auto &[key, pipeline] : impl.pipelines) vkDestroyPipeline(impl.device, pipeline, nullptr);
-    impl.pipelines.clear();
-    for (auto &[key, pipeline] : impl.prewarm->made) vkDestroyPipeline(impl.device, pipeline, nullptr);
-    impl.prewarm->made.clear();
-    impl.last_pipeline = VK_NULL_HANDLE;
+    impl.destroy_pipelines();
     if (impl.vertex_mapped != nullptr) vkUnmapMemory(impl.device, impl.vertex_memory);
     vkDestroyBuffer(impl.device, impl.vertex_buffer, nullptr);
     vkFreeMemory(impl.device, impl.vertex_memory, nullptr);
@@ -10056,6 +10092,7 @@ void VulkanRenderer::shutdown() {
     vkDestroyDescriptorSetLayout(impl.device, impl.lighting_layout, nullptr);
     vkDestroyPipelineLayout(impl.device, impl.pipeline_layout, nullptr);
     vkDestroyShaderModule(impl.device, impl.vertex_shader, nullptr);
+    vkDestroyShaderModule(impl.device, impl.blend_vertex_shader, nullptr);
     vkDestroyShaderModule(impl.device, impl.raw_vertex_shader, nullptr);
     if (impl.check_mapped != nullptr) vkUnmapMemory(impl.device, impl.check_memory);
     vkDestroyBuffer(impl.device, impl.check_buffer, nullptr);

@@ -40,6 +40,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <sstream>
+#include <stdexcept>
 #include "hle/hle_common.hpp"
 #include "audio/audio_sink.hpp"
 #include "adhoc/client.hpp"
@@ -8238,6 +8239,109 @@ void input_script_contracts(
     expect(log.str().find("startup ignored") == std::string::npos, "live file ignores lines present before attachment");
 }
 
+void blend_fallback_contracts(const std::filesystem::path &sandbox) {
+    gpu::VulkanRenderer renderer;
+    psprecomp::GuestMemory memory;
+    const auto start = [&] {
+        std::string error;
+        if (!renderer.initialize({"Blend fallback"}, error)) throw std::runtime_error(error);
+        SDL_HideWindow(renderer.window());
+    };
+    const auto stop = [&] {
+        renderer.shutdown();
+        const auto state = renderer.pipeline_state_for_test();
+        expect(!renderer.available() && !state.prewarm_joinable && !state.driver_cache && !state.active &&
+                !state.prewarmed && !state.last,
+            "shutdown releases active and background pipeline state");
+    };
+    const auto recovered = [&] {
+        const auto state = renderer.pipeline_state_for_test();
+        expect(state.refused && !renderer.gpu_interpolation_enabled() &&
+                renderer.take_gpu_compat_activation() == settings::GpuCompat::Auto,
+            "refusing the blend vertex stage triggers Auto and disables GPU poses");
+        expect(!state.prewarm_joinable && !state.prewarmed && !state.active && !state.last && !state.driver_cache,
+            "Auto joins prewarm and invalidates every cached blend pipeline");
+        expect(renderer.gpu_problem().empty(), "recovered blend refusal leaves no persistent shader error");
+    };
+    gpu::DrawCall clear{};
+    clear.primitive = gpu::PrimitiveType::Sprites;
+    clear.through = clear.clear_mode = clear.has_vertex_color = true;
+    clear.target.color_address = 0x04000000;
+    clear.target.color_stride = clear.target.depth_stride = 512;
+    clear.target.color_format = 3;
+    clear.target.depth_address = 0x04088000;
+    clear.vertices.resize(2);
+    clear.vertices[0].position = {0, 0, 0, 1};
+    clear.vertices[1].position = {480, 272, 65535, 1};
+    const auto draw = [&](unsigned flags, std::uint32_t color) {
+        clear.clear_flags = flags;
+        for (auto &vertex : clear.vertices) vertex.color = color;
+        renderer.submit(clear, memory);
+    };
+    const auto check_frame = [&] {
+        std::vector<std::uint8_t> pixels;
+        std::uint32_t width{}, height{};
+        expect(renderer.present(clear.target.color_address) && renderer.read_frame(pixels, width, height) &&
+                pixels.size() >= 4 && pixels[0] == 0xcc && pixels[1] == 0x66 && pixels[2] == 0x33 && pixels[3] == 255,
+            "the previously refused pipeline draws exact RGBA with the ordinary vertex shader");
+        expect(renderer.gpu_problem().empty(), "ordinary pipeline creation succeeds while blend refusal stays armed");
+    };
+
+    renderer.refuse_blend_pipelines_for_test();
+    start();
+    recovered();
+    renderer.begin_frame();
+    draw(7, 0xff3366cc);
+    check_frame();
+    stop();
+
+    // Prime the real on-disk key list with and without depth writes.
+    start();
+    expect(renderer.gpu_interpolation_enabled(), "a fresh renderer can still use the blend module");
+    renderer.begin_frame();
+    draw(7, 0xff3366cc);
+    draw(3, 0xff3366cc);
+    check_frame();
+    stop();
+    const auto read_keys = [&] {
+        std::ifstream keys(sandbox / "pipeline_keys.bin", std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(keys), {});
+    };
+    const auto saved_keys = read_keys();
+    expect(!saved_keys.empty(), "the healthy run persists pipeline keys");
+    start();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (renderer.pipeline_state_for_test().prewarmed < 2 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    renderer.begin_frame();
+    draw(7, 0xff000000);
+    const auto before = renderer.pipeline_state_for_test();
+    expect(before.prewarm_joinable && before.prewarmed == 1 && before.active == 1 && before.last && before.driver_cache,
+        "one blend pipeline is live and another remains with prewarm");
+    renderer.refuse_blend_pipelines_for_test();
+    draw(1, 0xff3366cc);
+    expect(renderer.gpu_interpolation_enabled() && renderer.pipeline_state_for_test().refused,
+        "the in-play refusal defers switching until the frame is complete");
+    renderer.present(clear.target.color_address);
+    renderer.begin_frame();
+    recovered();
+    draw(7, 0xff000000);
+    draw(1, 0xff3366cc);
+    check_frame();
+    stop();
+    expect(read_keys() == saved_keys, "compatibility pipelines do not overwrite the healthy prewarm list");
+
+    settings::current().gpu_interpolation = false;
+    renderer.refuse_blend_pipelines_for_test();
+    start();
+    expect(!renderer.pipeline_state_for_test().refused && renderer.gpu_compat_status() == "Off",
+        "the same refusal has no effect when GPU interpolation starts disabled");
+    renderer.begin_frame();
+    draw(7, 0xff3366cc);
+    check_frame();
+    stop();
+}
+
 void gpu_compat_notice_contracts(gpu::VulkanRenderer &renderer, const std::filesystem::path &sandbox) {
     expect(ui::attach(renderer), "GPU notice fixture attaches the production UI");
     auto &player = settings::current();
@@ -8652,6 +8756,11 @@ int run_contracts(int scripts) {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     // Keep attached hardware out of this process's deterministic virtual-pad fixtures.
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0x0000/0x0000");
+    if (scripts == 13) {
+        blend_fallback_contracts(sandbox);
+        std::filesystem::remove_all(sandbox);
+        return failures ? 1 : 0;
+    }
     if (scripts == 1 || scripts == 2) {
         const auto live = sandbox / "live.txt";
         {
@@ -9669,6 +9778,8 @@ int main(int argc, char **argv) {
                 mode = 11;
             else if (std::string_view(argv[1]) == "--texture-menu")
                 mode = 12;
+            else if (std::string_view(argv[1]) == "--blend-fallback")
+                mode = 13;
             else {
                 std::cerr << "FAIL: unknown test mode\n";
                 return 2;
