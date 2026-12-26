@@ -2759,6 +2759,117 @@ void tall_texture_pack_contracts(gpu::VulkanRenderer &renderer, const std::files
     expect(picture() == 0xffff00ff, "transformed draw treats a tall texture as complete regardless of its UV maximum");
 }
 
+void texture_menu_contracts(gpu::VulkanRenderer &renderer, const std::filesystem::path &sandbox) {
+    std::filesystem::create_directories(sandbox / "Downloads");
+    set_environment("HOME", install::path_to_utf8(sandbox).c_str());
+    set_environment("USERPROFILE", install::path_to_utf8(sandbox).c_str());
+    auto &layer = ui::Layer::get();
+    auto &io = ImGui::GetIO();
+    ScriptedUiMouse mouse(renderer.window());
+    auto frame = [&] {
+        mouse.prepare_frame();
+        ui::draw_over_game();
+        renderer.present_ui(true);
+    };
+    auto press_key = [&](ImGuiKey key) {
+        io.AddKeyEvent(key, true);
+        frame();
+        io.AddKeyEvent(key, false);
+        frame();
+        frame();
+    };
+    auto focus = [&](const char *label) {
+        for (auto *w : GImGui->Windows) {
+            if (std::string_view(w->Name).find("##menu/content") == std::string_view::npos) continue;
+            ImGui::FocusWindow(w);
+            ImGui::SetFocusID(w->GetID(label), w);
+            frame();
+            return GImGui->NavId == w->GetID(label) && GImGui->NavIdIsAlive;
+        }
+        return false;
+    };
+    ui::open_menu_over_game();
+    frame();
+    frame();
+    const auto active_tab = [] {
+        for (auto *window : GImGui->Windows)
+            if (std::string_view(window->Name).find("##menu/tab_strip") != std::string_view::npos)
+                return window->StateStorage.GetInt(window->GetID("previous_tab"), -1);
+        return -1;
+    };
+    auto back = [&] {
+        layer.request_back();
+        frame();
+    };
+    auto resume_from_tab = [&](int tab) {
+        expect(active_tab() == tab && ui::texture_pack_screen_open() && !ui::texture_pack_import_busy(),
+            "an idle texture screen stays open behind the selected tab");
+        back();
+        expect(
+            !ui::menu_over_game() && !ui::take_quit_request(), "Back resumes from a tab with a hidden texture screen");
+        ui::open_menu_over_game();
+        frame();
+        frame();
+    };
+    expect(focus("Import Texture Pack…"), "Video offers the texture browser");
+    press_key(ImGuiKey_Space);
+    expect(ui::texture_pack_screen_path() == "Import Textures › Choose Folder", "Video opens the idle browser");
+    for (int tab = 1; tab <= 5; ++tab) {
+        press_key(ImGuiKey_W);
+        resume_from_tab(tab);
+    }
+    press_key(ImGuiKey_W);
+    press_key(ImGuiKey_W);
+    expect(active_tab() == 0 && ui::texture_pack_screen_open(), "returning to Video restores the browser");
+    back();
+    expect(ui::menu_over_game() && ui::texture_pack_screen_open(), "Back from Downloads stays inside the browser");
+    // Ascend one directory at a time, then leave the browser at the root.
+    for (auto dir = sandbox; dir.has_relative_path() && ui::texture_pack_screen_open(); dir = dir.parent_path()) back();
+    back();
+    expect(ui::menu_over_game() && !ui::texture_pack_screen_open(), "browser Back returns to Video");
+
+    const auto installed = sandbox / "textures" / "NPJB40001";
+    std::filesystem::create_directories(installed);
+    std::ofstream(installed / "marker") << "synthetic";
+    press_key(ImGuiKey_Q);
+    expect(focus("Remove Installed Texture Pack…"), "System offers installed pack removal");
+    press_key(ImGuiKey_Space);
+    expect(ui::texture_pack_screen_path() == "Remove Texture Pack", "System opens the removal confirmation");
+    press_key(ImGuiKey_W);
+    press_key(ImGuiKey_W);
+    resume_from_tab(1);
+    press_key(ImGuiKey_Q);
+    press_key(ImGuiKey_Q);
+    back();
+    expect(ui::menu_over_game() && !ui::texture_pack_screen_open() && std::filesystem::exists(installed / "marker"),
+        "Back on the visible confirmation keeps the installed pack and returns to System");
+    frame();
+    expect(focus("Remove Installed Texture Pack…"), "System can reopen removal");
+    press_key(ImGuiKey_Space);
+    expect(focus("Remove Installed Texture Pack"), "confirmation offers removal");
+    io.AddKeyEvent(ImGuiKey_Space, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_Space, false);
+    expect(ui::texture_pack_import_busy(), "confirmed removal starts a protected transfer");
+    // The first removal tick can start the worker but cannot collect its result yet.
+    layer.request_menu_close();
+    io.AddKeyEvent(ImGuiKey_Q, true);
+    back();
+    expect(ui::menu_over_game() && ui::texture_pack_import_busy(), "busy removal blocks closing the menu");
+    io.AddKeyEvent(ImGuiKey_Q, false);
+    for (int i = 0; i < 100 && ui::texture_pack_import_busy(); ++i) {
+        SDL_Delay(5);
+        frame();
+    }
+    frame();
+    expect(active_tab() == 6 && !ui::texture_pack_import_busy() && !std::filesystem::exists(installed),
+        "removal blocks switching tabs until the worker finishes");
+    back();
+    expect(ui::menu_over_game() && !ui::texture_pack_screen_open(), "Back dismisses the result on System");
+    back();
+    expect(!ui::menu_over_game(), "Back closes System once the removal result is dismissed");
+}
+
 void texture_pack_screen_contracts(gpu::VulkanRenderer &renderer, const std::filesystem::path &sandbox) {
     const auto pack = sandbox / "PublicTextures";
     std::filesystem::create_directories(pack);
@@ -8596,6 +8707,15 @@ int run_contracts(int scripts) {
         std::filesystem::remove_all(sandbox);
         return failures ? 1 : 0;
     }
+    if (scripts == 12) {
+        expect(ui::Layer::get().attach(renderer), "texture menu attaches the real UI layer");
+        if (ImGui::GetCurrentContext() == nullptr) return 1;
+        texture_menu_contracts(renderer, sandbox);
+        renderer.shutdown();
+        std::filesystem::remove_all(sandbox);
+        std::cout << (failures ? "FAIL" : "PASS") << ": texture menu (" << failures << " failures)\n";
+        return failures ? 1 : 0;
+    }
     if (scripts == 10) {
         actor_shadow_pixel_contracts(renderer);
         renderer.shutdown();
@@ -9547,6 +9667,8 @@ int main(int argc, char **argv) {
                 mode = 10;
             else if (std::string_view(argv[1]) == "--hud-preview")
                 mode = 11;
+            else if (std::string_view(argv[1]) == "--texture-menu")
+                mode = 12;
             else {
                 std::cerr << "FAIL: unknown test mode\n";
                 return 2;
