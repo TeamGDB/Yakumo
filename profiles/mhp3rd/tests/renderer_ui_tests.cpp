@@ -4390,8 +4390,9 @@ void touch_event_contracts(gpu::VulkanRenderer &renderer) {
             finger(SDL_EVENT_FINGER_DOWN, 181, movement.centre);
             finger(SDL_EVENT_FINGER_MOTION, 181, {movement.centre.x, movement.centre.y - movement.radius});
             for (float dx : {-100.f, 100.f}) {
-                finger(SDL_EVENT_FINGER_DOWN, 180, adaptive_at);
-                finger(SDL_EVENT_FINGER_MOTION, 180, {adaptive_at.x + dx, adaptive_at.y});
+                const auto swipe = SDL_GetTicksNS();
+                finger(SDL_EVENT_FINGER_DOWN, 180, adaptive_at, false, swipe - SDL_MS_TO_NS(5));
+                finger(SDL_EVENT_FINGER_MOTION, 180, {adaptive_at.x + dx, adaptive_at.y}, true, swipe);
                 const auto pad = renderer.pad();
                 expect(pad.buttons == 0x2000 && pad.analog_x == 128 && pad.analog_y == 128 &&
                         pad.dual_blades_left == (dx < 0),
@@ -5914,6 +5915,9 @@ void footer_readability_contracts(gpu::VulkanRenderer &renderer, const std::file
     const auto flags = io.ConfigFlags;
     io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
     int old_width{}, old_height{};
+    // The previous scenario restores the window asynchronously on X11.
+    // Finish that resize before comparing hints at the same font size.
+    expect(SDL_SyncWindow(renderer.window()), "the startup hint has a stable window size");
     SDL_GetWindowSize(renderer.window(), &old_width, &old_height);
     IsolatedTouchPointer isolate;
     ScriptedUiMouse mouse(renderer.window());
@@ -5949,14 +5953,19 @@ void footer_readability_contracts(gpu::VulkanRenderer &renderer, const std::file
         }
         return width;
     };
+    expect(layer.input_device() == ui::InputDevice::Keyboard, "the first startup hint uses the keyboard");
     const float keyboard_width = startup_hint_width();
+    const float keyboard_font = layer.font_size();
     SDL_Event pad{};
     pad.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
     pad.gaxis.axis = SDL_GAMEPAD_AXIS_LEFTX;
     pad.gaxis.value = 20000;
     SDL_PushEvent(&pad);
     renderer.pump_events();
-    expect(startup_hint_width() > keyboard_width, "the floating hint grows to fit both gamepad key caps");
+    expect(layer.input_device() == ui::InputDevice::Gamepad, "the second startup hint uses the gamepad");
+    const float gamepad_width = startup_hint_width();
+    expect(layer.font_size() == keyboard_font, "both startup hints use the same font size");
+    expect(gamepad_width > keyboard_width, "the floating hint grows to fit both gamepad key caps");
     key.type = SDL_EVENT_KEY_DOWN;
     key.key.down = true;
     SDL_PushEvent(&key);
