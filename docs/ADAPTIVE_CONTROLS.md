@@ -84,7 +84,13 @@ A contact owns one role: movement, attack, guard, ordinary button, D-pad, item
 surface or free-space camera. Sliding outside an ordinary button does not convert
 it into another action. Posture changes cancel old attack/special contacts while
 preserving movement, camera, evade and item selection. Context, weapon, layout,
-input-source and focus changes cancel stale contacts and pending item input.
+and input-source changes cancel stale contacts and pending item input.
+
+Losing window focus or entering the background also clears queued swipes,
+pending camera drag and Quick Aim. A fresh touch is required after returning.
+The background gamepad setting applies independently. SDL's lifecycle callback
+can run on another thread, so it signals the renderer to cancel touch input
+before the next pad sample, even if the event loop has yet to run.
 
 The attack selector waits up to 110 ms before selecting a held primary action.
 A released tap uses an 85 ms pulse. Direction recognition latches one action for
@@ -381,8 +387,10 @@ Quest layout with Weapon Preview set to Bow. Existing placements are preserved.
 A custom main or secondary binding keeps the previous ordinary/gesture behavior.
 `MHP3RD_ADAPTIVE_BOW_TOGGLE=0` restores the previous held-R comparison layout.
 
-Exit during charge, canceled touch, Evade and host-menu entry retain Triangle
-while requesting native X cancellation for three guest reads, then release it.
+For an aimed charge the game has sampled, exit during charge, canceled touch,
+Evade, host-menu entry, focus loss and background entry retain Triangle while
+requesting native X cancellation for three guest reads, then release it.
+An unsampled charge is discarded without sending a cancel chord.
 Host-menu entry also clears aim; canceled fire alone and Evade keep the intended
 aim toggle. Weapon/posture/context changes discard combat state before exposing
 interface controls. This ordering is covered synthetically, but actual no-shot
