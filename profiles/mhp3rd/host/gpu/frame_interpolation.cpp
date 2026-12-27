@@ -118,6 +118,52 @@ Matcher::Key Matcher::key_of(const DrawSummary &draw) noexcept {
         static_cast<std::uint8_t>(draw.primitive)};
 }
 
+const Matcher::CameraSample &Matcher::camera_sample(bool consensus) {
+    auto &samples = camera_samples_;
+    // A moving object can turn by exactly the same angle as the scenery.
+    // Look for a shared transform, including translation. Allow sub-unit
+    // rounding differences from inverting different world matrices.
+    const auto agrees = [](const CameraSample &a, const CameraSample &b) {
+        constexpr float position_tolerance = 0.5f;
+        constexpr float basis_tolerance = 0.0005f;
+        for (std::size_t row = 0; row < 3; ++row) {
+            if (!(std::fabs(a.motion[12 + row] - b.motion[12 + row]) <= position_tolerance)) return false;
+            for (std::size_t col = 0; col < 3; ++col) {
+                const auto i = col * 4 + row;
+                if (!(std::fabs(a.motion[i] - b.motion[i]) <= basis_tolerance)) return false;
+            }
+        }
+        return true;
+    };
+    if (consensus && samples.size() > 2) {
+        // A linear vote proposes a candidate. Only use it if a second pass
+        // confirms that it describes a strict majority of the sample.
+        const auto *candidate = &samples.front();
+        std::size_t votes = 0;
+        for (const auto &sample : samples) {
+            if (!votes) {
+                candidate = &sample;
+                votes = 1;
+            } else if (agrees(*candidate, sample)) {
+                ++votes;
+            } else {
+                --votes;
+            }
+        }
+        if (votes) {
+            std::size_t support = 0;
+            for (const auto &sample : samples)
+                if (agrees(*candidate, sample) && ++support > samples.size() / 2) return *candidate;
+        }
+    }
+
+    // No dominant motion, or the comparison mode: use the original median turn.
+    const auto middle = samples.begin() + static_cast<std::ptrdiff_t>(samples.size() / 2u);
+    std::nth_element(samples.begin(), middle, samples.end(),
+        [](const CameraSample &a, const CameraSample &b) { return a.turn < b.turn; });
+    return *middle;
+}
+
 const Matching &Matcher::match(
     const std::vector<DrawSummary> &older, const std::vector<DrawSummary> &newer, const CutThresholds &thresholds) {
     Matching &out = result_;
@@ -183,10 +229,8 @@ const Matching &Matcher::match(
 
     // How the camera moved: this game keeps the view matrix almost fixed and
     // puts the camera's rotation into every world matrix, so the camera shows
-    // in how each matched draw moved in eye space (view times world). Most of
-    // a scene stands still, so the median over the matched draws is the
-    // camera's turn and move, and characters moving on their own do not
-    // count. A sample of up to 256 pairs spread over the frame is enough.
+    // in how each matched draw moved in eye space (view times world). Sample
+    // matched draws across the frame to estimate the shared motion.
     auto &samples = camera_samples_;
     samples.clear();
     std::size_t rigid_samples = 0u;
@@ -211,12 +255,10 @@ const Matching &Matcher::match(
         // camera when rigid draws account for most of the sample.
         if (thresholds.coherent_skin_motion && rigid_samples * 2u > samples.size() && rigid_samples < samples.size())
             std::erase_if(samples, [](const CameraSample &sample) { return sample.skinned; });
-        const auto middle = samples.begin() + static_cast<std::ptrdiff_t>(samples.size() / 2u);
-        std::nth_element(samples.begin(), middle, samples.end(),
-            [](const CameraSample &a, const CameraSample &b) { return a.turn < b.turn; });
+        const auto &chosen = camera_sample(thresholds.camera_consensus);
         out.camera_found = true;
-        out.camera_angle_degrees = middle->turn;
-        out.camera = middle->motion;
+        out.camera_angle_degrees = chosen.turn;
+        out.camera = chosen.motion;
         out.camera_distance = std::sqrt(
             out.camera[12] * out.camera[12] + out.camera[13] * out.camera[13] + out.camera[14] * out.camera[14]);
     }
