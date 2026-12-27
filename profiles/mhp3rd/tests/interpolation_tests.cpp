@@ -677,6 +677,57 @@ void guards() {
     check(unguarded.match(older, newer, off).rejected == 0u, "with the guard off every pair is kept, as before");
 }
 
+void camera_translation_consensus() {
+    // All the draws turn together. Only one rigid object moves independently.
+    // Move it through every position so the test cannot depend on how the
+    // standard library partitions equal turns.
+    const auto older = scene(25);
+    for (const float turn : {0.0f, 4.0f}) {
+        for (const float slide : {0.0f, 135.0f}) {
+            const auto background = scene(25, turn, slide);
+            bool stable = true;
+            for (std::size_t i = 0; i < older.size(); ++i) {
+                auto newer = background;
+                newer[i].world[12 + i % 3] += 130.0f;
+                Matcher matcher;
+                const auto &match = matcher.match(older, newer, {});
+                const auto &expected = background.front().view;
+                stable &= match.camera_found && !match.cut && match.rejected == 1 &&
+                    match.newer_of[i] == Matching::kFollowCamera;
+                for (std::size_t axis = 12; axis < 15; ++axis)
+                    stable &= near(match.camera[axis], expected[axis], 0.01f);
+            }
+            check(stable, "a moving rigid object cannot displace the scenery on equal camera turns");
+        }
+    }
+
+    // Translation alone cannot distinguish opposite turns. With no
+    // majority, the last unmatched vote must not win over the median turn.
+    Matcher matcher;
+    auto before = scene(5);
+    auto after = before;
+    for (std::size_t i = 0; i < after.size(); ++i) after[i].view = transform(static_cast<float>(i * 3), 0, 0, 0);
+    check(
+        near(matcher.match(before, after, {}).camera_angle_degrees, 6, .01f), "a split sample retains the median turn");
+
+    // A small spread in an otherwise coherent translation is rounding,
+    // while two different outliers cannot supply the camera.
+    after = scene(5, 0, 40);
+    after[0].world[12] += 270;
+    after[1].world[13] += 160;
+    after[2].world[14] += .02f;
+    after[3].world[14] -= .02f;
+    const auto &moving = matcher.match(before, after, {});
+    check(near(moving.camera_distance, 40, .01f) && moving.rejected == 2 && !moving.cut,
+        "rounding differences preserve the common translation");
+
+    CutThresholds legacy{};
+    legacy.camera_consensus = false;
+    after = scene(5, 3);
+    check(near(matcher.match(before, after, legacy).camera_angle_degrees, 3, .01f),
+        "the comparison mode still follows uniform camera motion");
+}
+
 void matching() {
     const CutThresholds thresholds{};
     Matcher matcher;
@@ -1230,6 +1281,7 @@ int main() {
     animated_layers();
     rigid();
     guards();
+    camera_translation_consensus();
     matching();
     continuous_motion();
     presentation_images();

@@ -90,8 +90,8 @@ struct Matching {
     std::uint32_t matched{};
     // How the camera moved between the frames, as the motion of eye space:
     // for scenery that stands still, newer eye transform = camera * older.
-    // Taken from the matched draw whose turn is the median of a sample, so
-    // characters moving on their own do not count. The angle is its turn;
+    // Use the motion most of the sample agrees on, falling back to the
+    // median turn if there is no majority. The angle is its turn;
     // the distance is how far the eye itself moved, not how far distant
     // scenery swings when the camera turns.
     bool camera_found{};
@@ -153,6 +153,7 @@ struct CutThresholds {
     // A mesh with more instances than this in either frame keeps the pairing
     // in drawing order, which costs nothing.
     std::uint32_t max_nearest_instances{64u};
+    bool camera_consensus{true}; // false selects the original median-turn sample
 };
 
 class Matcher {
@@ -208,6 +209,7 @@ private:
         Matrix motion;
         bool skinned;
     };
+    const CameraSample &camera_sample(bool consensus);
     std::vector<CameraSample> camera_samples_;
     std::vector<Slot> slots_;
     std::vector<std::int32_t> next_;       // for each newer draw, the next with its key

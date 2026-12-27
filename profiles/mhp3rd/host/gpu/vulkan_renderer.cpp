@@ -2802,6 +2802,7 @@ bool VulkanRenderer::initialize(const RendererConfig &config, std::string &error
     impl.profile_interpolation = trace && std::string_view(trace) == "profile";
     const char *cache = std::getenv("MHP3RD_INTERPOLATION_CACHE");
     impl.cache_interpolation = !cache || std::string_view(cache) != "0";
+    impl.cut_thresholds.camera_consensus = std::getenv("MHP3RD_INTERPOLATION_LEGACY_CAMERA") == nullptr;
     if (std::getenv("MHP3RD_INTERPOLATION_LEGACY_SKIN_MOTION") != nullptr)
         impl.cut_thresholds.coherent_skin_motion = false;
     if (std::getenv("MHP3RD_INTERPOLATION_SKIN_MOTION_GUARD") != nullptr)
