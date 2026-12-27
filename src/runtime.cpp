@@ -448,7 +448,8 @@ const NidRegistry &Runtime::nids() const noexcept {
 void Runtime::register_function(std::uint32_t address, RecompiledFunction function, std::string name) {
     if (!function) throw Error("Attempted to register a null recompiled function");
     if (registration_runtime == this && registration_observer) registration_observer(*this, address, function, name);
-    functions_[address] = FunctionEntry{function, std::move(name)};
+    const bool chainable = name.starts_with("recomp_unit_");
+    functions_.insert_or_assign(address, FunctionEntry{function, std::move(name)});
     const std::uint32_t c = memory_.canonical(address);
     if ((c & 3u) != 0u || c < GuestMemory::kPhysicalBase) return;
 
@@ -476,6 +477,14 @@ void Runtime::register_function(std::uint32_t address, RecompiledFunction functi
     const std::size_t index = static_cast<std::size_t>(c - direct_base_) / 4u;
     if (index >= direct_functions_.size()) {
         const std::size_t grown = ((index / chunk) + 1u) * chunk;
+        // A distant overlay can span several chunks. Reserve a little headroom
+        // on a large jump so the next boundary does not copy both tables.
+        if (grown > direct_functions_.size() + chunk && grown > direct_functions_.capacity()) {
+            constexpr auto block = 4u * chunk;
+            const auto capacity = ((grown + block - 1u) / block) * block;
+            direct_functions_.reserve(capacity);
+            direct_chainable_.reserve(capacity);
+        }
         direct_functions_.resize(grown, nullptr);
         direct_chainable_.resize(grown, nullptr);
     }
@@ -485,8 +494,6 @@ void Runtime::register_function(std::uint32_t address, RecompiledFunction functi
     // Assign unconditionally -- an import stub can also be covered by a unit,
     // and a later import registration has to clear the earlier unit pointer or
     // chaining would keep running the raw code instead of the wrapper.
-    const auto &registered = functions_[address].name;
-    const bool chainable = registered.starts_with("recomp_unit_");
     direct_chainable_[index] = chainable ? function : nullptr;
 
     if (!chainable && generated_unit_span_ != 0u && c >= generated_unit_base_) {
@@ -1157,20 +1164,36 @@ void Runtime::arithmetic_overflow(std::uint32_t pc, std::uint32_t instruction) {
 }
 
 void Runtime::unregister_functions(std::uint32_t start, std::uint32_t end) {
-    for (auto it = functions_.begin(); it != functions_.end();) {
-        if (it->first < start || it->first >= end) {
-            ++it;
-            continue;
-        }
+    if (start >= end) return;
+
+    const auto remove = [this](auto it) {
         const std::uint32_t c = memory_.canonical(it->first);
-        if (c >= direct_base_) {
+        if ((c & 3u) == 0u && c >= direct_base_) {
             const std::size_t index = static_cast<std::size_t>(c - direct_base_) / 4u;
             if (index < direct_functions_.size()) {
                 direct_functions_[index] = nullptr;
                 direct_chainable_[index] = nullptr;
             }
         }
-        it = functions_.erase(it);
+        return functions_.erase(it);
+    };
+
+    // Small overlays occupy a few KiB among hundreds of thousands of registered
+    // addresses. Probe the range directly when that takes far fewer lookups than
+    // a table scan. Unaligned overrides are exact keys, so visit every byte.
+    static const bool scan_only = std::getenv("PSPRECOMP_SCAN_UNREGISTER") != nullptr;
+    if (!scan_only && end - start <= functions_.size() / 2u) {
+        for (auto address = start; address < end; ++address) {
+            const auto it = functions_.find(address);
+            if (it != functions_.end()) remove(it);
+        }
+        return;
+    }
+    for (auto it = functions_.begin(); it != functions_.end();) {
+        if (it->first >= start && it->first < end)
+            it = remove(it);
+        else
+            ++it;
     }
 }
 

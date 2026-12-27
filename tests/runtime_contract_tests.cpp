@@ -95,6 +95,41 @@ void heartbeat(std::uint64_t, std::uint32_t) {
 void dispatch_contracts() {
     {
         psprecomp::Runtime runtime;
+        constexpr auto distant = base + 4 * 1024 * 1024;
+        constexpr auto boundary = distant + 1024 * 1024;
+        runtime.register_function(base, next, "recomp_unit_base");
+        runtime.register_function(distant, next, "recomp_unit_distant");
+        runtime.register_function(boundary, next, "recomp_unit_next");
+        runtime.unregister_functions(distant, boundary);
+        psprecomp::AllegrexContext cpu{};
+        check(runtime.invoke_isolated_aot(base, cpu) && !runtime.invoke_isolated_aot(distant, cpu) &&
+                runtime.invoke_isolated_aot(boundary, cpu),
+            "A distant overlay must preserve dispatch on either side of the removed range");
+        runtime.register_function(distant, next, "recomp_unit_reload");
+        check(runtime.invoke_isolated_aot(distant, cpu), "A distant overlay must reload into the same dispatch slot");
+    }
+    {
+        psprecomp::Runtime runtime;
+        for (std::uint32_t i = 0; i < 128; ++i) runtime.register_function(base + i * 4, next, "recomp_unit_range");
+        runtime.register_function(base + 1, next, "unaligned_override");
+        runtime.unregister_functions(base + 1, base + 2);
+        check(runtime.has_function(base) && !runtime.has_function(base + 1),
+            "Removing an unaligned key must preserve its aligned neighbor");
+        runtime.unregister_functions(base, base);
+        runtime.unregister_functions(base + 8, base);
+        check(runtime.function_count() == 128, "Empty and reversed ranges must preserve registrations");
+        runtime.unregister_functions(base + 4, base + 12);
+        check(runtime.has_function(base) && !runtime.has_function(base + 4) && !runtime.has_function(base + 8) &&
+                runtime.has_function(base + 12) && runtime.function_count() == 126,
+            "Small overlay removal must preserve both neighbors and skip unregistered bytes");
+        runtime.register_function(base + 4, next, "replacement");
+        check(runtime.has_function(base + 4), "An overlay address must be reusable");
+        runtime.unregister_functions(base + 4, base + 512);
+        check(runtime.has_function(base) && runtime.function_count() == 1 && !runtime.has_function(base + 508),
+            "Wide overlay removal must preserve registrations outside the range");
+    }
+    {
+        psprecomp::Runtime runtime;
         runtime.register_function(base + 0x10000, next, "recomp_unit_far");
         runtime.register_function(base, next, "recomp_unit_low");
         runtime.register_function(base + 1, next, "unaligned_override");
