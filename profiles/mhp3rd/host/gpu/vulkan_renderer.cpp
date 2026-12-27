@@ -11,6 +11,7 @@
 #include "opaque_alpha.hpp"
 #include "ui_textures.hpp"
 #include "texture_decode.hpp"
+#include "upload_pages.hpp"
 #include "triangle_indices.hpp"
 #include "texture_pack.hpp"
 #include "texture_pack_import.hpp"
@@ -1616,7 +1617,15 @@ struct VulkanRenderer::Impl {
         VkDeviceMemory ring_memory{};
         void *ring_mapped{};
         VkDeviceSize ring_size{};
-        std::vector<std::pair<VkBuffer, VkDeviceMemory>> retired_buffers;
+        std::vector<UploadPage<Staging>> upload_pages;
+        void release_upload_pages(VkDevice device) {
+            for (const auto &page : upload_pages) {
+                vkUnmapMemory(device, page.staging.memory);
+                vkDestroyBuffer(device, page.staging.buffer, nullptr);
+                vkFreeMemory(device, page.staging.memory, nullptr);
+            }
+            upload_pages.clear();
+        }
         std::vector<Texture> retired_textures;
         // The frame written back to guest memory (record_writeback()).
         Staging writeback{};
@@ -4805,18 +4814,21 @@ bool VulkanRenderer::Impl::stage_upload(
         VkBufferCreateInfo buffer_info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         buffer_info.size = size;
         buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        if (vkCreateBuffer(device, &buffer_info, nullptr, &made) != VK_SUCCESS) return false;
+        if (vkCreateBuffer(device, &buffer_info, nullptr, &made) != VK_SUCCESS) {
+            made = VK_NULL_HANDLE;
+            return false;
+        }
         VkMemoryRequirements requirements{};
         vkGetBufferMemoryRequirements(device, made, &requirements);
         VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         allocate.allocationSize = requirements.size;
         allocate.memoryTypeIndex = find_memory_type(
             requirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (vkAllocateMemory(device, &allocate, nullptr, &memory) != VK_SUCCESS ||
-            vkBindBufferMemory(device, made, memory, 0u) != VK_SUCCESS ||
+        const bool allocated = vkAllocateMemory(device, &allocate, nullptr, &memory) == VK_SUCCESS;
+        if (!allocated || vkBindBufferMemory(device, made, memory, 0u) != VK_SUCCESS ||
             vkMapMemory(device, memory, 0u, size, 0u, &mapped) != VK_SUCCESS) {
             vkDestroyBuffer(device, made, nullptr);
-            vkFreeMemory(device, memory, nullptr);
+            if (allocated) vkFreeMemory(device, memory, nullptr);
             made = VK_NULL_HANDLE;
             memory = VK_NULL_HANDLE;
             return false;
@@ -4824,7 +4836,7 @@ bool VulkanRenderer::Impl::stage_upload(
         return true;
     };
     if (frame_uploads == VK_NULL_HANDLE) return false;
-    // 8 MiB covers what a frame uploads when a new area comes into view.
+    // The persistent ring covers ordinary frames. Area changes can exceed it.
     constexpr VkDeviceSize kRingBytes = 8u * 1024u * 1024u;
     FrameSlot &frame = slots[slot];
     if (frame.ring == VK_NULL_HANDLE) {
@@ -4842,16 +4854,12 @@ bool VulkanRenderer::Impl::stage_upload(
         offset = at;
         return true;
     }
-    // Past the ring: a buffer of its own, freed with the frame.
-    VkBuffer own{};
-    VkDeviceMemory own_memory{};
-    void *mapped = nullptr;
-    if (!make(bytes, own, own_memory, mapped)) return false;
-    std::memcpy(mapped, pixels, static_cast<std::size_t>(bytes));
-    vkUnmapMemory(device, own_memory);
-    frame.retired_buffers.emplace_back(own, own_memory);
-    buffer = own;
-    offset = 0u;
+    static const bool pack = std::getenv("MHP3RD_NO_UPLOAD_PAGES") == nullptr;
+    auto *staging = reserve_upload(frame.upload_pages, bytes, offset, pack,
+        [&](VkDeviceSize size, Staging &page) { return make(size, page.buffer, page.memory, page.mapped); });
+    if (!staging) return false;
+    std::memcpy(static_cast<std::uint8_t *>(staging->mapped) + offset, pixels, static_cast<std::size_t>(bytes));
+    buffer = staging->buffer;
     return true;
 }
 
@@ -4893,11 +4901,7 @@ void VulkanRenderer::Impl::release_frame_uploads(std::uint32_t from) {
         upload_ring_used = 0u;
         frame_upload_count = 0u;
     }
-    for (const auto &[buffer, memory] : frame.retired_buffers) {
-        vkDestroyBuffer(device, buffer, nullptr);
-        vkFreeMemory(device, memory, nullptr);
-    }
-    frame.retired_buffers.clear();
+    frame.release_upload_pages(device);
     if (frame.retired_textures.empty()) return;
     // A present between flips recorded before the eviction may still draw an
     // evicted texture; its fence says when it has finished.
@@ -10081,11 +10085,7 @@ void VulkanRenderer::shutdown() {
     for (Impl::FrameSlot &frame : impl.slots) {
         for (Impl::Texture &texture : frame.retired_textures) impl.destroy_texture(texture);
         frame.retired_textures.clear();
-        for (const auto &[buffer, memory] : frame.retired_buffers) {
-            vkDestroyBuffer(impl.device, buffer, nullptr);
-            vkFreeMemory(impl.device, memory, nullptr);
-        }
-        frame.retired_buffers.clear();
+        frame.release_upload_pages(impl.device);
         if (frame.ring_mapped != nullptr) vkUnmapMemory(impl.device, frame.ring_memory);
         vkDestroyBuffer(impl.device, frame.ring, nullptr);
         vkFreeMemory(impl.device, frame.ring_memory, nullptr);

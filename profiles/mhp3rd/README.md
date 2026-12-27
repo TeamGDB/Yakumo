@@ -1139,6 +1139,7 @@ The settings a player needs are in the [in-game menu](#in-game-menu). Environmen
 | `MHP3RD_NO_GPU_TIMESTAMPS` | off | Do not time the GPU with timestamp queries; the perf line reads `gpu n/a` |
 | `MHP3RD_DOUBLE_BUFFER` | unset | Set to `1` to skip requesting a third swapchain image with Vsync and interpolation. The extra image can reduce missed refreshes at the cost of more memory and potentially another refresh of input latency. GPU compatibility mode keeps the original request. |
 | `MHP3RD_FRAMES_IN_FLIGHT` | `2` | `1` waits for the GPU to finish each frame before the next is recorded, as before, instead of recording a frame while the GPU draws the one before. The frame written back to guest memory reaches it at the same flip either way |
+| `MHP3RD_NO_UPLOAD_PAGES` | off | Allocate a separate temporary buffer for each texture that exceeds the frame upload ring, for performance comparisons |
 | `MHP3RD_SYNC_UPLOADS` | off | Copy each new texture with a command buffer of its own and wait for the queue to go idle, and wait again before destroying an evicted one, as before, instead of copying it ahead of the frame's commands in the same submission and destroying evicted ones once their frames have finished |
 | `MHP3RD_NO_PIPELINE_CACHE` | off | Create every pipeline without the cache kept in `pipeline_cache.bin` |
 | `MHP3RD_NO_TRIVIAL_ALPHA_VARIANTS` | off | Keep the alpha-test shader for enabled `>= 0` and `<= 255` comparisons with a full mask; normally these always-passing comparisons use the existing shader without `discard` |
@@ -1555,6 +1556,7 @@ With the setting off nothing is hooked into the display lists, no input is read 
 | `MHP3RD_INPUT_LIVE` | A file read while the game runs; each complete line appended to it is an input-script step timed from when it is read, to drive two instances side by side. Both LF and Windows CRLF line endings work; an incomplete final line waits for its newline |
 | `MHP3RD_DUMP_OVERLAYS` | Directory to dump an overlay that has no library into |
 | `PSPRECOMP_NO_INTERPRETER=1` | Stop at uncompiled code instead of interpreting it |
+| `PSPRECOMP_SCAN_UNREGISTER=1` | Always scan the full function table when unloading code to compare overlay loading times |
 | `PSPRECOMP_MAX_DISPATCHES` | Stop after this many dispatches |
 | `PSPRECOMP_HLE_HISTOGRAM=1` | Print import call counts on exit |
 

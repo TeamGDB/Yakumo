@@ -4,6 +4,7 @@
 
 #include "gpu/triangle_indices.hpp"
 #include "gpu/alpha_test.hpp"
+#include "gpu/upload_pages.hpp"
 
 #include <array>
 #include <cmath>
@@ -23,6 +24,41 @@ void expect(bool condition, const char *what) {
     if (condition) return;
     ++failures;
     std::cout << "FAIL: " << what << "\n";
+}
+
+void test_upload_pages() {
+    using namespace mhp3rd::gpu;
+    constexpr std::uint64_t mib = 1024u * 1024u;
+    std::vector<UploadPage<unsigned>> pages;
+    std::uint64_t offset = 0, limit = 2 * mib;
+    unsigned allocations = 0;
+    const auto upload = [&](std::uint64_t bytes, bool pack = true) {
+        auto *buffer = reserve_upload(pages, bytes, offset, pack, [&](std::uint64_t size, unsigned &id) {
+            if (size > limit) return false;
+            id = ++allocations;
+            return true;
+        });
+        return buffer ? *buffer : 0u;
+    };
+
+    expect(upload(7) == 1 && offset == 0, "The first upload must start at zero");
+    expect(upload(mib - 16) == 1 && offset == 16, "An aligned exact fit must reuse the page");
+    expect(upload(1) == 2 && offset == 0, "An exhausted page must be preserved until frame completion");
+    expect(upload(mib - 15) == 3 && offset == 0, "Alignment padding must fit too");
+    expect(upload(2 * mib) == 4 && pages.back().size == 2 * mib, "Large textures need an exact allocation");
+    expect(upload(8, false) == 5 && pages.back().size == 8, "Unpacked uploads get their own buffers");
+    limit = 256;
+    expect(upload(64) == 6 && pages.back().size == 64, "Limited memory must allow exact-sized fallback");
+    expect(upload(257) == 0 && pages.size() == 6, "Failed allocation must leave prior uploads intact");
+    expect(upload(2 * mib) == 0 && pages.front().staging == 1, "Oversized failed uploads must preserve prior pages");
+
+    limit = mib;
+    pages.clear();
+    for (unsigned i = 0; i < 64; ++i) {
+        expect(upload(mib / 32) == 7 + i / 32 && offset == i % 32 * (mib / 32),
+            "A texture burst must use adjacent non-overlapping slices");
+    }
+    expect(pages.size() == 2, "Two MiB of small textures should only need two temporary buffers");
 }
 
 // The renderer's expansion as it was written before the index lists, kept
@@ -204,6 +240,7 @@ void test_alpha_test_elision_preserves_fragments() {
 } // namespace
 
 int main() {
+    test_upload_pages();
     test_matches_expansion();
     test_large_mesh();
     test_other_primitives();

@@ -1055,12 +1055,12 @@ void primitive_contracts(gpu::VulkanRenderer &renderer, bool hud_preview = false
     clear.vertices = {lo, hi};
     auto draw = clear;
     draw.clear_mode = false;
-    auto pixel = [&]() {
+    auto pixel = [&](std::uint32_t x = 240) {
         std::vector<std::uint8_t> bytes;
         std::uint32_t w{}, h{};
         expect(renderer.read_frame(bytes, w, h), "primitive frame readback succeeds");
-        if (bytes.size() < (150 * w + 240) * 4 + 4) return std::uint32_t{0};
-        const auto at = (150 * w + 240) * 4;
+        if (bytes.size() < (150 * w + x) * 4 + 4) return std::uint32_t{0};
+        const auto at = (150 * w + x) * 4;
         return static_cast<std::uint32_t>(bytes[at]) | (static_cast<std::uint32_t>(bytes[at + 1]) << 8) |
             (static_cast<std::uint32_t>(bytes[at + 2]) << 16) | (static_cast<std::uint32_t>(bytes[at + 3]) << 24);
     };
@@ -1538,6 +1538,30 @@ void primitive_contracts(gpu::VulkanRenderer &renderer, bool hud_preview = false
     renderer.submit(draw, memory);
     renderer.present(0x04000000);
     expect(pixel() == 0xffee3311, "textured sprite replaces vertex color and repeated draw reuses cached texture");
+    {
+        // Fill the 8 MiB upload ring, then draw two smaller textures side by
+        // side from one temporary buffer. Both copies must keep their offsets.
+        auto burst = draw;
+        renderer.begin_frame();
+        renderer.begin_display_list();
+        renderer.submit(clear, memory);
+        for (std::uint32_t i = 0; i < 10; ++i) {
+            const std::uint16_t side = i < 8 ? 512 : 128;
+            burst.texture.width = burst.texture.height = burst.texture.buffer_width = side;
+            burst.texture.address = 0x08100000u + i * 0x100000u;
+            const auto color = 0xff112200u + i;
+            for (const auto row : {0u, 1u}) {
+                const auto address = burst.texture.address + row * side * 4u;
+                memory.store32(address, color);
+                memory.store32(address + 4, color);
+            }
+            if (i == 9) burst.vertices[0].position[0] = 300;
+            renderer.submit(burst, memory);
+        }
+        renderer.present(0x04000000);
+        expect(
+            pixel() == 0xff112208 && pixel(360) == 0xff112209, "texture uploads beyond the ring preserve both colors");
+    }
     // Texture alpha participates in modulate/replace but decal keeps vertex
     // alpha. Every combination is bounded and passes both trivial endpoints.
     const auto alpha_texture_draw = draw;
